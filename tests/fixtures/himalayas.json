@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {
+      "title": "Frontend Engineer Intern",
+      "companyName": "Example Labs",
+      "companySlug": "example-labs",
+      "locationRestrictions": ["India", "Remote"],
+      "seniority": ["Intern"],
+      "categories": ["Engineering"],
+      "pubDate": 1763700000,
+      "applicationLink": "https://himalayas.app/companies/example-labs/jobs/frontend-engineer-intern"
+    }
+  ]
+}

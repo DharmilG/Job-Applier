@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {
+      "id": 2,
+      "url": "https://jobicy.com/jobs/2-software-engineer-i",
+      "jobTitle": "Software Engineer I",
+      "companyName": "Example Products",
+      "jobGeo": "Bengaluru, India",
+      "jobLevel": "Entry",
+      "jobIndustry": ["Software"],
+      "pubDate": "2026-11-21T08:00:00+00:00"
+    }
+  ]
+}

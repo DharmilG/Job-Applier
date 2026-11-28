@@ -13,7 +13,7 @@ export const Policy = z.object({
   /** Applications a day. */
   target: z.number().int().min(1).max(DAILY.maxTarget).default(DAILY.target),
   /** Where a job may be: vancouver, canada, remote, us, international, unclear. Empty means anywhere the search kept. */
-  where: z.array(z.enum(["vancouver", "canada", "remote", "us", "international", "unclear"])).default([]),
+  where: z.array(z.enum(["vancouver", "canada", "india", "apac_remote", "remote", "us", "international", "unclear"])).default([]),
   /** Which kinds of job: internship, new_grad. Empty means both. */
   levels: z.array(z.enum(["internship", "new_grad"])).default([]),
   /** The lowest fit score a job may have. */

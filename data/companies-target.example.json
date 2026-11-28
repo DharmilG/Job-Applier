@@ -1,9 +1,22 @@
 {
   "version": 1,
   "boards": [
-    { "ats": "greenhouse", "slug": "example-product", "company": "Example Product", "region": "India" },
-    { "ats": "lever", "slug": "example-remote", "company": "Example Remote", "region": "APAC Remote" },
-    { "ats": "ashby", "slug": "example-startup", "company": "Example Startup", "region": "Worldwide" }
+    { "ats": "greenhouse", "slug": "cloudsek", "company": "CloudSEK", "region": "India" },
+    { "ats": "greenhouse", "slug": "groww", "company": "Groww", "region": "India" },
+    { "ats": "greenhouse", "slug": "emergentlabsinc", "company": "Emergent", "region": "India" },
+    { "ats": "greenhouse", "slug": "razorpay", "company": "Razorpay", "region": "India" },
+    { "ats": "greenhouse", "slug": "meesho", "company": "Meesho", "region": "India" },
+    { "ats": "lever", "slug": "zeta", "company": "Zeta", "region": "India" },
+    { "ats": "lever", "slug": "paytm", "company": "Paytm", "region": "India" },
+    { "ats": "lever", "slug": "fampay", "company": "FamPay", "region": "India" },
+    { "ats": "ashby", "slug": "oaknorth", "company": "Oaknorth", "region": "India / Remote" },
+    { "ats": "ashby", "slug": "atlys", "company": "Atlys", "region": "India / Remote" },
+    { "ats": "ashby", "slug": "kantiv", "company": "Kantiv", "region": "Remote" },
+    { "ats": "ashby", "slug": "replit", "company": "Replit", "region": "APAC Remote" },
+    { "ats": "ashby", "slug": "deel", "company": "Deel", "region": "Worldwide" },
+    { "ats": "ashby", "slug": "linear", "company": "Linear", "region": "Worldwide" },
+    { "ats": "greenhouse", "slug": "cloudflare", "company": "Cloudflare", "region": "APAC Remote" },
+    { "ats": "greenhouse", "slug": "stripe", "company": "Stripe", "region": "APAC Remote" }
   ],
-  "ycSlugs": ["example-startup"]
+  "ycSlugs": ["cityfurnish", "frontpage", "clinikally", "example-startup"]
 }

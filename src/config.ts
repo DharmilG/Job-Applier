@@ -28,6 +28,9 @@ export const PATHS = {
   memory: path.join(ROOT, "data", "memory.json"),
   /** Open questions saved by a phased fill, resolved in a later phase. */
   writerInbox: path.join(ROOT, "data", "writer-inbox.json"),
+  /** Seed boards for India and APAC remote discovery. The real file is git-ignored. */
+  companiesTarget: path.join(ROOT, "data", "companies-target.json"),
+  companiesTargetExample: path.join(ROOT, "data", "companies-target.example.json"),
   cache: path.join(ROOT, "data", "cache"),
   /** What every user's runs have taught the tool about sites. Shipped with the repository. */
   knowledgeShipped: path.join(ROOT, "knowledge", "sites.json"),
@@ -194,7 +197,7 @@ export const DISCOVER = {
    * data/cache/walled-hosts.json and skipped the same way next time.
    */
   /** Link shorteners some lists put in front of every job. Followed by redirect only, to find the real posting. */
-  shortLinkHosts: ["go.vansh.nyc"],
+  shortLinkHosts: ["go.vansh.nyc", "t.co"],
   shortLinkTimeoutMs: 5000,
   accountWalledHosts: ["eightfold.ai", "careers.microsoft.com", "jobs.intuit.com", "jobs.ea.com"],
   /** Job boards whose forms the page scripts cannot read yet. Their jobs are skipped with that reason. */
@@ -211,11 +214,24 @@ export const DISCOVER = {
       "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/README.md",
     canadaSummer2027:
       "https://raw.githubusercontent.com/michelleokolie/canada-tech-internships-summer-2027/main/README.md",
+    /** India trackers. The primary table links straight to company ATS boards. */
+    indiaFresher:
+      "https://raw.githubusercontent.com/Paulie-Aditya/india-internships-and-fresher-jobs/main/README.md",
+    indiaFresherSecondary:
+      "https://raw.githubusercontent.com/itjayesh/fresher-jobs-india/main/README.md",
+    /** No-auth remote APIs. Remotive asks for attribution and at most a few calls a day. */
+    remotive: "https://remotive.com/api/remote-jobs",
+    jobicy: "https://jobicy.com/api/jobs",
+    himalayas: "https://himalayas.app/jobs/api",
+    /** YC company job pages; slugs come from data/companies-target.json, not a guessed API. */
+    ycJobs: "https://www.ycombinator.com/companies",
     /** JobsWithPay public API: intern and entry-level tech jobs read from company job boards (no key). */
     jobsWithPay: "https://jobswithpay.com/api/v1/jobs/search",
   },
   /** Pages of 40 jobs read from JobsWithPay in one search. */
   jobsWithPayPages: 15,
+  /** How often a rate-limited public feed may be fetched. 6 hours keeps Remotive under 4 calls a day. */
+  publicFeedCacheMs: 6 * 60 * 60_000,
 } as const;
 
 /**
@@ -234,6 +250,8 @@ export const FIT_WEIGHTS = {
 export const LOCATION_MULTIPLIER = {
   vancouver: 1.0,
   canada: 0.92,
+  india: 1.0,
+  apac_remote: 0.95,
   remote: 0.9,
   us: 0.75,
   international: 0.6,

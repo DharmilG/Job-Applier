@@ -48,7 +48,7 @@ export function parseReadmeTable(markdown: string, source: string, now = new Dat
     if (/🛂/.test(roleRaw)) sponsorship = "none";
     if (/🇺🇸/.test(roleRaw)) sponsorship = "citizenship";
     const degrees = /🎓/.test(roleRaw) ? ["Master's", "PhD"] : [];
-    const title = clean(roleRaw).replace(/[🛂🇺🇸🎓🔥]/gu, "").replace(/\s+/g, " ").trim();
+    const title = clean(roleRaw).replace(/[🛂🇺🇸🎓🔥🆕]/gu, "").replace(/\s+/g, " ").trim();
     const canonical = canonicalUrl(url);
     out.push({
       id: jobId(canonical),
@@ -132,11 +132,12 @@ function cap(s: string): string {
 }
 
 export async function fetchReadmeSources(): Promise<Job[]> {
-  const pairs: Array<[string, string]> = [
+  // North America lists are off by default for an India/APAC search. JEV_ENABLE_NA_LISTS=1 restores them.
+  const pairs: Array<[string, string]> = process.env.JEV_ENABLE_NA_LISTS === "1" ? [
     ["canadian-2027", DISCOVER.sources.canadianInternships2027],
     ["vansh-2027", DISCOVER.sources.vanshSummer2027],
     ["canada-summer-2027", DISCOVER.sources.canadaSummer2027],
-  ];
+  ] : [];
   const out: Job[] = [];
   for (const [source, url] of pairs) {
     try {

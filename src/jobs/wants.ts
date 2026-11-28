@@ -10,8 +10,10 @@ import type { Job } from "./normalize.js";
 export type Level = "internship" | "new_grad";
 
 export type Wants = {
-  /** Empty means both. */
+  /** Empty means both. The India role names map onto these two levels. */
   levels: Level[];
+  /** Wanted internship length, when the candidate named one. */
+  internshipMonths?: number | undefined;
   /** Places in the person's order, as they typed them. "Remote" may be one of them. */
   places: string[];
   remote: "preferred" | "open" | "no";
@@ -22,10 +24,13 @@ export type Wants = {
 
 export function wantsOf(profile: Pick<Profile, "preferences">): Wants {
   const p = profile.preferences;
-  const levels = (p.roleTypes ?? []).filter((r): r is Level => r === "internship" || r === "new_grad");
+  const named = (p.roleTypes ?? []).filter((r) => ["internship", "new_grad", "sde1", "associate", "get", "founding_engineer"].includes(r));
+  const mapped = named.map((r): Level => (r === "internship" ? "internship" : "new_grad"));
+  const levels = [...new Set(mapped)];
   return {
     // Asking for both is the same as asking for neither.
     levels: levels.length === 2 ? [] : levels,
+    internshipMonths: p.internshipMonths,
     places: (p.preferredLocations ?? []).map((s) => s.trim()).filter(Boolean),
     remote: p.remote,
     relocate: p.willingToRelocate === "yes",

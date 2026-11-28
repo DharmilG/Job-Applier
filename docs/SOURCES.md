@@ -18,11 +18,23 @@ posting found by three lists is rated once.
 | Lever boards | `api.lever.co/v0/postings/{slug}?mode=json` | Live | Same. |
 | Ashby boards | `api.ashbyhq.com/posting-api/job-board/{slug}` | Live | Same. Includes `descriptionPlain`. |
 | Your tracking sheet | CSV files in `data/imports/` with at least Company and Job Link columns | When you export it | Rows already marked applied are ignored. |
+| India internships and fresher jobs | Two public GitHub markdown tables (`Paulie-Aditya/india-internships-and-fresher-jobs` and `itjayesh/fresher-jobs-india`), parsed by the shipped table reader | Daily | The primary table links straight to company ATS boards. |
+| Remotive, Jobicy, Himalayas | Public no-auth JSON APIs, parsed with Zod | Six-hour HTTP cache keeps Remotive under its four-calls-a-day request | Attribution and the original job URL are kept in the source field. |
+| YC company jobs | Public `ycombinator.com/companies/<slug>/jobs` pages; the embedded `jobPostings` JSON is read, never executed | Six-hour cache | Slugs come from `data/companies-target.json`. There is no public JSON API. |
 
 Board polling matters because the lists lag by a day or two and the user
 wants the freshest postings. On one run, boards contributed about 2,000
 early-career postings on top of the lists, of which a few hundred were
 new.
+
+The three Canada/US README lists are off by default for an India/APAC search.
+Set `JEV_ENABLE_NA_LISTS=1` in `.env` to read them again. Seed boards for
+India and remote-first companies live in `data/companies-target.json` (a
+sanitized `companies-target.example.json` is tracked); copy the example and
+edit it locally to add your own slugs. Login-walled portals such as Naukri,
+LinkedIn, Internshala, Wellfound and Instahyre are **not** scraped: export a
+CSV into `data/imports/` and let the tool score it instead. Link shorteners
+`go.vansh.nyc` and `t.co` are followed by redirect only.
 
 ## Descriptions
 

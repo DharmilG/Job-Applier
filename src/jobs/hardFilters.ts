@@ -15,22 +15,32 @@ const SOFTWARE_TITLE = /software|developer|programm|full[- ]stack|backend|fronte
 
 const FRENCH_TITLE = /\b(stagiaire|développeur|developpeur|ingénieur|ingenieur|stage\b|alternance|poste)\b/i;
 
+const INDIAN_CITY = /\b(ahmedabad|gandhinagar|bengaluru|bangalore|mumbai|delhi ncr|new delhi|gurugram|gurgaon|noida|hyderabad|pune|chennai|kolkata|indore|jaipur|kochi|cochin|visakhapatnam|vadodara|chandigarh|nagpur|mysore|mysuru)\b/i;
+const APAC_REMOTE = /(\b(apac|asia pacific|worldwide|global|india)\b[^,;]*\bremote\b|\bremote\b[^,;]*\b(apac|asia pacific|worldwide|global|india)\b)/i;
+const REGION_RESTRICTED = /(\b(us|usa|united states|eu|europe|uk|united kingdom)\b[^,;]*\bonly\b|\bonly\b[^,;]*\b(us|usa|united states|eu|europe|uk|united kingdom)\b)/i;
+const SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|lead|manager|director|head of)\b|\b(?:[3-9]|1[0-9])\+?\s*(?:to\s*\d+\s*)?years?\b/i;
+const FEE_TRAP = /training fee|pay after placement|placement fee|service agreement|\bbond\b|bonded|security deposit|fee reimbursement/i;
+const NOISE_TITLE = /\b(hr|human resources|recruiter|talent acquisition|sales|business development|accountant|accounting|finance|marketing|operations analyst|apprentice|technician|electrician|mechanical|civil|structural)\b/i;
+
 const US_STATE = /\b(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/;
 const US_CITY = /united states|\bUSA?\b|\bSF\b|\bNYC\b|\bLA\b|new york|san francisco|south san francisco|seattle|austin|boston|chicago|los angeles|bay area|palo alto|menlo park|mountain view|sunnyvale|san jose|redwood city|san mateo|santa clara|cupertino|oakland|berkeley|denver|atlanta|dallas|houston|miami|washington|arlington|bellevue|redmond|kirkland|portland|phoenix|philadelphia|pittsburgh|detroit|minneapolis|salt lake|las vegas|san diego|irvine|raleigh|durham|charlotte|nashville|columbus|cambridge, ma|jersey city|brooklyn|manhattan/i;
 const CA_PROVINCE = /\b(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\b|\bCanada\b|Toronto|Vancouver|Montreal|Montréal|Calgary|Edmonton|Ottawa|Waterloo|Kitchener|Victoria|Winnipeg|Halifax|Québec|Quebec|Mississauga|Burnaby|Markham/i;
 
-export type LocationTier = "vancouver" | "canada" | "remote" | "us" | "international" | "unclear";
+export type LocationTier = "vancouver" | "canada" | "india" | "apac_remote" | "remote" | "us" | "international" | "unclear";
 
 /** The country a posting's locations name, when one of them does: "San Francisco, Remote" is the United States, "KOHO (CAN), Remote" is Canada. */
-export function countryOfLocations(locations: string[]): "Canada" | "United States" | null {
+export function countryOfLocations(locations: string[]): "Canada" | "United States" | "India" | null {
   const all = locations.join(" | ");
   if (CA_PROVINCE.test(all) || /\bCAN\b/.test(all)) return "Canada";
+  if (INDIAN_CITY.test(all)) return "India";
   if (US_STATE.test(all) || US_CITY.test(all)) return "United States";
   return null;
 }
 
 export function locationTier(locations: string[]): LocationTier {
   const all = locations.join(" | ");
+  if (INDIAN_CITY.test(all)) return "india";
+  if (APAC_REMOTE.test(all)) return "apac_remote";
   if (/vancouver|burnaby|richmond, bc|surrey, bc/i.test(all)) return "vancouver";
   if (CA_PROVINCE.test(all)) return "canada";
   if (/remote/i.test(all) && !/remote.*(us|united states|usa)\b/i.test(all)) return "remote";
@@ -58,9 +68,12 @@ export function preFilter(
   if ((DISCOVER.unreadableAts as readonly string[]).includes(job.ats)) return `${job.ats} (its form cannot be read yet)`;
   const age = ageDays(job, now);
   if (age !== null && age > maxAgeDays) return `posted ${age} days ago`;
-  if (NON_SOFTWARE_TITLE.test(job.title) && !SOFTWARE_TITLE.test(job.title)) {
-    return "title is not a software role";
-  }
+  // Deterministic skips for broad India trackers and region-restricted remote roles: no model call.
+  if (NON_SOFTWARE_TITLE.test(job.title) && !SOFTWARE_TITLE.test(job.title)) return "title is not a software role";
+  if (NOISE_TITLE.test(job.title) && !SOFTWARE_TITLE.test(job.title)) return "title is not a software role";
+  if (REGION_RESTRICTED.test(job.locations.join(" | "))) return "remote is limited to another region";
+  if (SENIOR_TITLE.test(job.title)) return "senior role or 3+ years of experience";
+  if (FEE_TRAP.test(`${job.title} ${job.description ?? ""}`)) return "training fee, bond or service agreement";
   if (FRENCH_TITLE.test(job.title)) return "non-English posting";
   if (job.degrees.length && !job.degrees.some((d) => /bachelor|associate|bootcamp|certificate/i.test(d))) {
     return "advanced degree required";
@@ -68,6 +81,6 @@ export function preFilter(
   const tier = locationTier(job.locations);
   if (tier === "us" && job.sponsorship === "none" && !us.authorized) return "US role, no sponsorship";
   if (tier === "us" && job.sponsorship === "citizenship" && !us.citizen) return "US citizenship required";
-  if (/\bunpaid\b|volunteer/i.test(job.title)) return "unpaid";
+  if (/\bunpaid\b|volunteer/i.test(`${job.title} ${job.description ?? ""}`)) return "unpaid";
   return null;
 }

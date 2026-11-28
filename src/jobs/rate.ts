@@ -16,10 +16,10 @@ import { LEVEL_WORDS, levelRefusedByTitle, placeMultiplier, wantsOf, type Level,
 const LEVELS5 = ["None", "Weak", "Partial", "Strong", "Near exact"];
 
 /** The term criteria, worded for the candidate's own graduation year so the same code serves any class. */
-function termCriteria(gradMonth: number, gradYear: number): Record<string, string> {
+function termCriteria(gradMonth: number, gradYear: number, months?: number): Record<string, string> {
   const grad = `${monthName(gradMonth)} ${gradYear}`;
   return {
-    summer: `Summer ${gradYear} internship or co-op (roughly May to August ${gradYear})`,
+    summer: `Summer ${gradYear} internship or co-op (roughly May to August ${gradYear})${months ? ` of about ${months} months` : ""}`,
     new_grad: `Full-time role a candidate graduating in ${grad} could start by mid ${gradYear}`,
     winter: `Winter or Spring ${gradYear} term (January to April ${gradYear})`,
     earlier: `Fall ${gradYear - 1} or starts before January ${gradYear}`,
@@ -31,11 +31,12 @@ function termCriteria(gradMonth: number, gradYear: number): Record<string, strin
 export function fitQuestions(profile: Pick<Profile, "education"> & Partial<Pick<Profile, "preferences">>): Questions {
   const edu = profile.education[0];
   const areas = (profile.preferences?.engineeringAreas ?? []).map((s) => s.trim()).filter(Boolean);
+  const months = profile.preferences?.internshipMonths;
   const month = edu?.gradMonth ?? 4;
   const year = edu?.gradYear ?? new Date().getUTCFullYear() + 1;
   return {
     ...FIT_QUESTIONS,
-    term: choice("Which term or start does this posting target?", termCriteria(month, year)),
+    term: choice("Which term or start does this posting target?", termCriteria(month, year, months)),
     graduation_excluded: noul(`Does the posting require a graduation date or year of study that a candidate graduating in ${monthName(month)} ${year} does not meet?`, {
       true: `It names a graduation window, class year or "returning to school after" rule that excludes ${monthName(month)} ${year}`,
       false: `No graduation requirement is stated, or ${monthName(month)} ${year} fits it`,

@@ -131,8 +131,10 @@ export const ProfileSchema = z.object({
     willingToRelocate: YesNo,
     remote: z.enum(["preferred", "open", "no"]),
     preferredLocations: z.array(z.string()),
-    /** Which kinds of job to rank: internship, new_grad, part_time. Empty or left out means all. */
-    roleTypes: z.array(z.enum(["internship", "new_grad", "part_time"])).optional(),
+    /** Which kinds of job to rank. Empty or left out means all. */
+    roleTypes: z.array(z.enum(["internship", "new_grad", "part_time", "sde1", "associate", "get", "founding_engineer"])).optional(),
+    /** Length of internship wanted in months, for a 6-month internship with a PPO. */
+    internshipMonths: z.number().int().min(1).max(24).optional(),
     /** Areas of engineering the person prefers, in order. Left out means no preference. */
     engineeringAreas: z.array(z.string()).optional(),
     howDidYouHear: z.string(),

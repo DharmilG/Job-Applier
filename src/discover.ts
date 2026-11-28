@@ -29,8 +29,12 @@ import { KeyedCache } from "./util/cache.js";
 import { fetchAshbyBoard } from "./sources/ats/ashby.js";
 import { fetchGreenhouseBoard } from "./sources/ats/greenhouse.js";
 import { fetchLeverBoard } from "./sources/ats/lever.js";
-import { boardsFromJobs, type Board } from "./sources/companies.js";
+import { boardsFromJobs, SEED_BOARDS, type Board } from "./sources/companies.js";
 import { fetchReadmeSources } from "./sources/githubReadme.js";
+import { fetchIndiaLists } from "./sources/indiaLists.js";
+import { fetchRemoteApis } from "./sources/remoteApis.js";
+import { fetchYcJobs } from "./sources/yc.js";
+import { targetBoards } from "./sources/companiesTarget.js";
 import { fetchSimplify } from "./sources/simplify.js";
 import { fetchJobsWithPay } from "./sources/jobswithpay.js";
 import { importSheet } from "./sources/sheetImport.js";
@@ -110,7 +114,7 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   const log = opts.log ?? (() => {});
   const jobs: Job[] = [];
 
-  const [simplify, readmes, jobsWithPay] = await Promise.all([
+  const [simplify, readmes, jobsWithPay, india, remote, yc] = await Promise.all([
     fetchSimplify().catch((e) => {
       log(`[sources] simplify failed: ${String(e)}`);
       return [] as Job[];
@@ -120,9 +124,12 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
       log(`[sources] jobswithpay failed: ${String(e)}`);
       return [] as Job[];
     }),
+    fetchIndiaLists(log),
+    fetchRemoteApis(log),
+    fetchYcJobs(undefined, log),
   ]);
   log(`[sources] simplify ${simplify.length}, github lists ${readmes.length}, jobswithpay ${jobsWithPay.length}`);
-  jobs.push(...simplify, ...readmes, ...jobsWithPay);
+  jobs.push(...simplify, ...readmes, ...jobsWithPay, ...india, ...remote, ...yc);
   // Before boards are worked out from the links: a short link hides which board a job is on.
   if (opts.boards !== false) await resolveShortLinks(jobs, { log });
 
@@ -139,7 +146,7 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   }
 
   if (opts.boards !== false) {
-    const boards = boardsFromJobs(jobs);
+    const boards = boardsFromJobs(jobs, [...SEED_BOARDS, ...targetBoards()]);
     log(`[sources] polling ${boards.length} company boards`);
     const results = await mapLimit(boards, DISCOVER.fetchConcurrency, (b: Board) =>
       b.ats === "greenhouse" ? fetchGreenhouseBoard(b.slug, b.company)
