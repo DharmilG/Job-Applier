@@ -15,7 +15,9 @@ import { settleReview } from "../run/inbox.js";
 import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
 import { currentRun, withStore, writeAtomic } from "../util/store.js";
-import { buildReport, StatusChange } from "./data.js";
+import { buildByHand, buildOutreach, buildReport, StatusChange } from "./data.js";
+import { OUTREACH_STATUSES } from "../sources/xSchema.js";
+import { mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
 import { reportPage } from "./page.js";
@@ -105,6 +107,7 @@ const LiveAnswers = z.object({ id: z.string().min(1).max(64), answers: z.array(z
 const Show = z.object({ id: z.string().min(1).max(64) });
 const Schedule = z.object({ on: z.boolean(), at: z.string().max(5).optional() });
 const MailAnswer = z.object({ id: z.string().min(1).max(128), jobId: z.string().max(64).optional(), kind: ReplyKind.optional() });
+const OutreachChange = z.object({ id: z.string().min(1).max(512), status: z.enum(OUTREACH_STATUSES) });
 
 /** Starts the server and returns the address it listens on. */
 export function startReportServer(port: number = REPORT.port): Promise<string> {
@@ -119,6 +122,8 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         if (url.pathname === "/") return send(res, 200, "text/html; charset=utf-8", reportPage(null, token));
         if (url.pathname === "/api/data") return json(res, { ...buildReport(loadRows()), run: currentRun() });
         if (url.pathname === "/api/needs") return json(res, buildNeeds(loadQueue().entries));
+        if (url.pathname === "/api/outreach") return json(res, buildOutreach());
+        if (url.pathname === "/api/hand") return json(res, buildByHand(loadRows()));
         if (url.pathname === "/api/automation") return json(res, automation());
         return send(res, 404, "text/plain", "not found");
       }
@@ -153,6 +158,20 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         const saved = saveAnswers(p.data.id, p.data.answers.map((a) => ({ ...a, remember: false })));
         console.log(`${saved.company} | ${saved.title} → answer queued (${live.failed[0] ?? "form not open"})`);
         return json(res, { ok: true, via: "queue" });
+      }
+      if (url.pathname === "/api/outreach") {
+        const p = OutreachChange.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const entries = mutateOutreach((list) => {
+          const found = list.entries.find((e) => e.id === p.data.id);
+          if (!found) return list.entries;
+          found.status = p.data.status;
+          found.updatedAt = new Date().toISOString();
+          return list.entries;
+        });
+        saveOutreachCsv(entries);
+        console.log(`outreach ${p.data.id} → ${p.data.status}`);
+        return json(res, { ok: true });
       }
       if (url.pathname === "/api/show") {
         const p = Show.safeParse(body);

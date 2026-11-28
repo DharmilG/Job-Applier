@@ -61,6 +61,8 @@ export function reportPage(snapshot: Report | null, token = ""): string {
     <table id="table"><thead></thead><tbody></tbody></table>
   </section>
   <section class="screen" id="s-auto"><div id="auto"></div></section>
+  <section class="screen" id="s-outreach"><div id="outreach"></div></section>
+  <section class="screen" id="s-hand"><div id="hand"></div></section>
 </main>
 ${embedded}
 <script>
@@ -80,8 +82,8 @@ ${embedded}
     { key: "all", label: "Everything", keep: () => true },
   ];
   const TOKEN = ${JSON.stringify(token)};
-  const SCREENS = live ? [["today", "Today"], ["needs", "Needs you"], ["apps", "Applications"], ["auto", "Automation"]] : [["today", "Today"], ["apps", "Applications"]];
-  let data = null, needs = null, auto = null, screen = "today", tab = "applied", sortKey = "applied_on", sortDir = -1, q = "";
+  const SCREENS = live ? [["today", "Today"], ["needs", "Needs you"], ["apps", "Applications"], ["outreach", "Founder Outreach"], ["hand", "Apply by Hand"], ["auto", "Automation"]] : [["today", "Today"], ["apps", "Applications"]];
+  let data = null, needs = null, auto = null, outreach = [], hand = [], screen = "today", tab = "applied", sortKey = "applied_on", sortDir = -1, q = "";
   const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-jev-token": TOKEN }, body: JSON.stringify(body) });
   const needCount = () => needs ? needs.waiting.length + needs.questions.length + needs.unconfirmed.length + needs.mail.length : 0;
   function renderNav() {
@@ -147,6 +149,26 @@ ${embedded}
       '<p class="note">Fixed limits, the same for everyone: at most ' + L.perBoard + " a day to one job board, " + L.perEmployerPerDay + " a day to one employer, " + L.gapMinutes[0] + " to " + L.gapMinutes[1] + " minutes between two applications to one board, and a run of at most " + L.maxMinutes + " minutes. A board that asks whether a person is there is left alone until tomorrow.</p></div>" +
       '<div class="item"><h4>Today</h4>' + (last ? '<p class="line">' + esc(last.sent.length + " submitted. " + (last.waiting.length + last.unconfirmed.length) + " need you. " + last.leftForYou.length + " could not be sent.") + '</p><p class="note">Stopped because ' + esc(last.stoppedBecause) + ". JEV today: $" + Number(last.jevUsd).toFixed(4) + "</p>" : '<p class="note">No daily run yet today.</p>') + "</div>";
   }
+  const OUTREACH_STATUSES = ["new", "emailed", "dmed", "replied", "interview", "ignored"];
+  function renderOutreach() {
+    if (!outreach.length) { $("#outreach").innerHTML = '<p class="note">No founder outreach yet. Run /x-discover after capturing posts with @opencode/browse.</p>'; return; }
+    $("#outreach").innerHTML = "<h2>Founder Outreach</h2>" + outreach.map((e) =>
+      '<div class="item"><h4>' + esc(e.company || "@" + e.founderHandle) + '</h4>' +
+      '<p class="note"><a href="' + esc(e.tweetUrl) + '" target="_blank" rel="noopener">@' + esc(e.founderHandle) + " on X</a> · fit " + Number(e.score).toFixed(2) + "</p>" +
+      "<p>" + esc(e.roleSummary) + "</p>" +
+      (e.email ? '<p>Email: <code>' + esc(e.email) + '</code> <button class="btn quiet" data-copy="' + esc(e.email) + '">Copy</button></p>' : "") +
+      (e.dmMethod ? "<p class=\\\"note\\\">" + esc(e.dmMethod) + "</p>" : "") +
+      (e.replyKind ? '<p class="note">Gmail reply: ' + esc(e.replyKind) + " · " + esc(e.replySnippet) + "</p>" : "") +
+      '<p><select data-outreach="' + esc(e.id) + '">' + OUTREACH_STATUSES.map((s) => '<option value="' + s + '"' + (s === e.status ? " selected" : "") + ">" + s + "</option>").join("") + "</select></p></div>"
+    ).join("");
+  }
+  function renderHand() {
+    if (!hand.length) { $("#hand").innerHTML = '<p class="note">Nothing to apply to by hand right now.</p>'; return; }
+    $("#hand").innerHTML = "<h2>Apply by Hand</h2>" + hand.map((h) =>
+      '<div class="item"><h4>' + esc(h.company) + " · " + esc(h.role) + '</h4><p class="note">' + esc(h.source) + " · fit " + esc(h.fit) + " · " + esc(h.status) + "</p>" +
+      '<p>' + esc(h.reason) + '</p><p><a href="' + esc(h.link) + '" target="_blank" rel="noopener">Open posting</a></p></div>'
+    ).join("");
+  }
   const words = (id) => $("#" + id).value.split(",").map((x) => x.trim()).filter(Boolean);
   async function act(path, body, savedId) {
     const res = await post(path, body);
@@ -202,6 +224,7 @@ ${embedded}
     const b = t.closest("[data-tab]"); if (b) { tab = b.dataset.tab; render(); return; }
     const th = t.closest("[data-sort]"); if (th) { if (sortKey === th.dataset.sort) sortDir = -sortDir; else { sortKey = th.dataset.sort; sortDir = 1; } render(); return; }
     const show = t.closest("[data-show]"); if (show) { const r = await post("/api/show", { id: show.dataset.show }); const ok = r.ok && (await r.json()).ok; show.textContent = ok ? "It is in front now" : "Its window is closed"; return; }
+    const copy = t.closest("[data-copy]"); if (copy) { try { await navigator.clipboard.writeText(copy.dataset.copy); copy.textContent = "Copied"; } catch { copy.textContent = "Select the address"; } return; }
     const set = t.closest("[data-set]"); if (set) { await act("/api/status", { id: set.dataset.set, status: set.dataset.to, was: "submission_unknown" }); return; }
     const live = t.closest("[data-write]");
     if (live) {
@@ -228,12 +251,20 @@ ${embedded}
     if (t.id === "autoStop") { await act("/api/stop", {}, "saved-auto"); return; }
   });
   document.addEventListener("change", (e) => { if (e.target.id === "autoOn" || (e.target.id === "autoAt" && $("#autoOn").checked)) act("/api/schedule", { on: $("#autoOn").checked, at: $("#autoAt").value }, "saved-auto"); });
-  document.addEventListener("change", (e) => { const s = e.target.closest("select[data-id]"); if (s) save(s.dataset.id, { status: s.value, was: s.dataset.was }); const n = e.target.closest("textarea[data-notes]"); if (n) save(n.dataset.notes, { notes: n.value }); });
+  document.addEventListener("change", (e) => { const s = e.target.closest("select[data-id]"); if (s) save(s.dataset.id, { status: s.value, was: s.dataset.was }); const n = e.target.closest("textarea[data-notes]"); if (n) save(n.dataset.notes, { notes: n.value }); const o = e.target.closest("select[data-outreach]"); if (o) act("/api/outreach", { id: o.dataset.outreach, status: o.value }); });
   $("#q").addEventListener("input", (e) => { q = e.target.value; render(); });
   async function load() {
     data = live ? await (await fetch("/api/data")).json() : JSON.parse(embedded.textContent);
-    if (live) { needs = await (await fetch("/api/needs")).json(); auto = await (await fetch("/api/automation")).json(); }
-    render(); renderNeeds(); renderAuto(); renderNav();
+    if (live) {
+      needs = await (await fetch("/api/needs")).json();
+      auto = await (await fetch("/api/automation")).json();
+      try { outreach = await (await fetch("/api/outreach")).json(); } catch { outreach = data.outreach || []; }
+      try { hand = await (await fetch("/api/hand")).json(); } catch { hand = data.byHand || []; }
+    } else {
+      outreach = data.outreach || [];
+      hand = data.byHand || [];
+    }
+    render(); renderNeeds(); renderAuto(); renderOutreach(); renderHand(); renderNav();
   }
   load();
 })();

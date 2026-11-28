@@ -37,7 +37,7 @@ import { askPassword } from "./accounts/ask.js";
 import { connect as connectGmail, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
-import { discoverX } from "./sources/xDiscover.js";
+import { discoverX, loadOutreach } from "./sources/xDiscover.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
 import { loadKnowledge, shareKnowledge } from "./knowledge/sites.js";
@@ -681,14 +681,15 @@ program
 
 program
   .command("inbox")
-  .description("Read your connected Gmail, read-only, for replies to applications you sent: received, rejected, an assessment, an interview, an offer. What the tool is sure of goes on the record; the rest waits for you in the dashboard")
+  .description("Read your connected Gmail, read-only, for replies to applications and founder outreach: sender, subject and preview only. What the tool is sure of goes on the record; the rest waits for you in the dashboard")
   .option("--days <n>", `how many days back to look (default ${INBOX.days})`, int)
   .option("--json")
   .action(async (o: { days?: number; json?: boolean }) => {
     const client = gmailClient(defaultStore());
     if (!client) return console.log("Gmail is not connected, so there is nothing to read. To connect it: /accounts gmail. docs/ACCOUNTS.md has the steps.");
-    const placed = await readInbox(client, new JevClient(), loadQueue().entries, o.days !== undefined ? { days: o.days } : {});
-    const summary = recordReplies(placed);
+    const opts = { ...(o.days !== undefined ? { days: o.days } : {}), outreach: loadOutreach().entries };
+    const placed = await readInbox(client, new JevClient(), loadQueue().entries, opts);
+    const summary = recordReplies(placed, { outreach: PATHS.outreach, outreachCsv: PATHS.outreachCsv });
     console.log(o.json ? JSON.stringify(summary, null, 2) : formatInbox(summary));
   });
 

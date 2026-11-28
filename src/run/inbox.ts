@@ -7,10 +7,11 @@ import { mutateQueue, updateEntry, type QueueEntry, type Response } from "../job
 import { loadRows, saveRows, upsertEntry } from "../log/csv.js";
 import { dayOfMail, mutateInbox, outcomeOf, type Placed } from "../mail/status.js";
 import { withStore } from "../util/store.js";
+import { mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 
 type Reply = { id: string; kind: Response; receivedAt: number; subject: string };
 /** Where the records are. Only a test names other files. */
-export type RecordFiles = { queue?: string; rows?: string; inbox?: string };
+export type RecordFiles = { queue?: string; rows?: string; inbox?: string; outreach?: string; outreachCsv?: string };
 
 /**
  * Adds one reply to an application's history and works out where the application stands now.
@@ -33,16 +34,38 @@ export function recordReply(jobId: string, r: Reply, files: RecordFiles = {}): Q
   });
 }
 
-export type InboxSummary = { recorded: { company: string; title: string; kind: Response; settled: boolean }[]; toConfirm: number; ignored: number };
+/** Adds a reply to a founder outreach entry and keeps its CSV in step. No email content is acted on. */
+export function recordOutreachReply(id: string, r: { id: string; kind: Response; receivedAt: number; snippet: string }, files: RecordFiles = {}): boolean {
+  let found = false;
+  const entries = mutateOutreach((list) => {
+    const entry = list.entries.find((e) => e.id === id);
+    if (!entry || entry.replyMessageId === r.id) return list.entries;
+    found = true;
+    entry.status = r.kind === "interview" || r.kind === "offer" ? "interview" : "replied";
+    entry.replyAt = new Date(r.receivedAt).toISOString();
+    entry.replyKind = r.kind;
+    entry.replySnippet = r.snippet.slice(0, 240);
+    entry.replyMessageId = r.id;
+    entry.updatedAt = entry.replyAt;
+    return list.entries;
+  }, files.outreach);
+  saveOutreachCsv(entries, files.outreachCsv);
+  return found;
+}
+
+export type InboxSummary = { recorded: { company: string; title: string; kind: Response; settled: boolean }[]; outreach: string[]; toConfirm: number; ignored: number };
 
 /** Records every reply the tool is sure of, keeps the unsure ones for the person, and remembers each email so it is read once. */
 export function recordReplies(placed: Placed[], files: RecordFiles = {}): InboxSummary {
-  const out: InboxSummary = { recorded: [], toConfirm: 0, ignored: 0 };
+  const out: InboxSummary = { recorded: [], outreach: [], toConfirm: 0, ignored: 0 };
   for (const p of placed) {
-    if (p.sure && p.entry && p.kind) {
-      const wasUnknown = p.entry.status === "submission_unknown";
-      const e = recordReply(p.entry.job.id, { id: p.mail.id, kind: p.kind, receivedAt: p.mail.receivedAt, subject: p.mail.subject }, files);
-      if (e) out.recorded.push({ company: e.job.company, title: e.job.title, kind: p.kind, settled: wasUnknown });
+    if (p.sure && p.kind && (p.entry || p.outreachId)) {
+      if (p.entry) {
+        const wasUnknown = p.entry.status === "submission_unknown";
+        const e = recordReply(p.entry.job.id, { id: p.mail.id, kind: p.kind, receivedAt: p.mail.receivedAt, subject: p.mail.subject }, files);
+        if (e) out.recorded.push({ company: e.job.company, title: e.job.title, kind: p.kind, settled: wasUnknown });
+      }
+      if (p.outreachId && recordOutreachReply(p.outreachId, { id: p.mail.id, kind: p.kind, receivedAt: p.mail.receivedAt, snippet: p.mail.snippet }, files)) out.outreach.push(p.outreachId);
     } else if (p.sure) {
       out.ignored++;
     } else {
@@ -72,5 +95,6 @@ export function settleReview(messageId: string, answer: { jobId: string; kind: R
 export function formatInbox(s: InboxSummary): string {
   const words: Record<Response, string> = { confirmation: "received your application", rejection: "said no", assessment: "sent an assessment", interview: "asked for an interview", offer: "made an offer" };
   const lines = s.recorded.map((r) => `  ${r.company} | ${r.title}: ${words[r.kind]}${r.settled ? " (this settles an application that was clicked and not confirmed)" : ""}`);
-  return [`${s.recorded.length} repl${s.recorded.length === 1 ? "y" : "ies"} recorded, ${s.toConfirm} for you to confirm, ${s.ignored} not about your applications.`, ...lines, ...(s.toConfirm ? ["  Confirm the unsure ones in the dashboard: /report"] : [])].join("\n");
+  if (s.outreach.length) lines.push(`  ${s.outreach.length} founder outreach reply(ies) recorded in /report.`);
+  return [`${s.recorded.length} repl${s.recorded.length === 1 ? "y" : "ies"} recorded, ${s.outreach.length} founder reply(ies), ${s.toConfirm} for you to confirm, ${s.ignored} not about your applications.`, ...lines, ...(s.toConfirm ? ["  Confirm the unsure ones in the dashboard: /report"] : [])].join("\n");
 }

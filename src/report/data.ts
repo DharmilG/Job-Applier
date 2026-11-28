@@ -2,22 +2,92 @@
  * What the dashboard shows: every record as one list of plain rows, and the totals above them.
  * Pure over the rows, so the same numbers come out of a test and of the page.
  */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
-import { REPORT } from "../config.js";
+import { PATHS, REPORT } from "../config.js";
 import { QueueStatus } from "../jobs/queue.js";
-import { statusKeyOf, takehomeRecords, toRecord, type Row } from "../log/csv.js";
+import { parseCsv, statusKeyOf, takehomeRecords, toRecord, type Row } from "../log/csv.js";
+import { XOutreachFile } from "../sources/xSchema.js";
+import { safeUrl } from "../util/redact.js";
 
 /** One job as the page shows it. status_key is the status itself; status is the words in the record. */
 export type ReportRow = ReturnType<typeof toRecord> & { takehome_link: string; status_key: string };
 
+export type OutreachView = {
+  id: string; tweetUrl: string; founderHandle: string; company: string; email: string; dmMethod: string;
+  roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
+};
+export type ByHandView = { id: string; company: string; role: string; link: string; reason: string; source: string; fit: string; status: string };
+
 export type Report = {
   rows: ReportRow[];
+  outreach: OutreachView[];
+  byHand: ByHandView[];
   totals: { applied: number; appliedToday: number; unconfirmed: number; waitingForYou: number; leftForYou: number; queued: number; skipped: number; considered: number };
   byStatus: Record<string, number>;
   byBoard: Record<string, number>;
   byDay: { day: string; applied: number }[];
   generatedAt: string;
 };
+
+/** Outreach entries are sorted by score, then by most recent update. URLs are sanitized for the page. */
+export function buildOutreach(file = PATHS.outreach): OutreachView[] {
+  let entries: XOutreachFile = XOutreachFile.parse({});
+  if (existsSync(file)) {
+    try {
+      entries = XOutreachFile.parse(JSON.parse(readFileSync(file, "utf8")));
+    } catch {
+      entries = XOutreachFile.parse({});
+    }
+  }
+  return entries.entries
+    .map((e) => ({
+      id: e.id, tweetUrl: safeUrl(e.tweetUrl), founderHandle: e.founderHandle.replace(/^@/, ""),
+      company: e.company ?? "", email: e.email ?? "", dmMethod: e.dmMethod ?? "",
+      roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,
+      replyKind: e.replyKind ?? "", replySnippet: e.replySnippet ?? "", updatedAt: e.updatedAt,
+    }))
+    .sort((a, b) => (b.score - a.score) || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+const PortalRow = z.object({
+  Company: z.string().default(""), "Role / Title": z.string().default(""), "Job Link": z.string().default(""),
+  Source: z.string().default(""), Reason: z.string().default(""), "Fit Score": z.string().default(""),
+});
+
+/** Partial matches and assisted portal CSV rows, kept clearly labelled for the person to apply to. */
+export function buildByHand(rows: Row[], dir = PATHS.imports): ByHandView[] {
+  const out: ByHandView[] = [];
+  for (const r of rows) {
+    const reason = r["Skip Reason"] || r["App. Status"].replace(/^[^:]*:\s*/, "");
+    if (/^partial match:/.test(reason) || LEFT_FOR_YOU.includes(statusKeyOf(r["App. Status"]) ?? "")) {
+      out.push({
+        id: r["Job ID"], company: r.Company, role: r["Role / Title"], link: safeUrl(r["Job Link"]),
+        reason, source: r.ATS || "queue", fit: r["Fit Score"], status: r["App. Status"],
+      });
+    }
+  }
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".csv")).sort()) {
+      const table = parseCsv(readFileSync(path.join(dir, name), "utf8"));
+      const [header = [], ...body] = table;
+      for (const cells of body) {
+        const raw: Record<string, string> = {};
+        header.forEach((h, i) => { raw[h] = cells[i] ?? ""; });
+        const parsed = PortalRow.safeParse(raw);
+        if (!parsed.success || !(raw.Company || raw["Role / Title"])) continue;
+        const p = parsed.data;
+        out.push({
+          id: `${name}:${p["Job Link"]}`, company: p.Company, role: p["Role / Title"],
+          link: safeUrl(p["Job Link"]), reason: p.Reason || `imported from ${name}`,
+          source: p.Source || path.basename(name, ".csv"), fit: p["Fit Score"], status: "by hand",
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => (Number(b.fit) || 0) - (Number(a.fit) || 0) || a.company.localeCompare(b.company));
+}
 
 export function buildReport(rows: Row[], today = new Date()): Report {
   const takehome = new Map(takehomeRecords(rows).map((t) => [t.job_id, t.takehome_link]));
@@ -48,6 +118,8 @@ export function buildReport(rows: Row[], today = new Date()): Report {
     byStatus: tally((r) => r.status.replace(/:.*$/, "")),
     byBoard: tally((r) => r.ats || "other", (r) => r.status_key === "applied"),
     byDay: Object.entries(days).sort(([a], [b]) => a.localeCompare(b)).map(([d, n]) => ({ day: d, applied: n })),
+    outreach: buildOutreach(),
+    byHand: buildByHand(rows),
     generatedAt: new Date().toISOString(),
   };
 }

@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildReport, StatusChange } from "../src/report/data.js";
+import { buildByHand, buildOutreach, buildReport, StatusChange } from "../src/report/data.js";
 import { reportPage } from "../src/report/page.js";
 import { emptyRow, type Row } from "../src/log/csv.js";
 
@@ -32,5 +35,37 @@ describe("the dashboard's numbers", () => {
     expect(StatusChange.safeParse({ id: "a1", status: "applied" }).success).toBe(true);
     expect(StatusChange.safeParse({ id: "a1", status: "in_progress" }).success).toBe(false);
     expect(StatusChange.safeParse({ id: "a1", notes: "called back" }).success).toBe(true);
+  });
+});
+
+describe("outreach and by-hand views", () => {
+  it("reads outreach safely and sorts by score", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "jev-report-"));
+    const file = path.join(dir, "outreach.json");
+    try {
+      writeFileSync(file, JSON.stringify({ version: 1, entries: [
+        { id: "t1", tweetUrl: "https://x.com/a/status/1", founderHandle: "a", roleSummary: "Backend intern", status: "new", score: 0.4, discoveredAt: "2026-11-01", updatedAt: "2026-11-01" },
+        { id: "t2", tweetUrl: "https://x.com/b/status/2", founderHandle: "b", roleSummary: "SDE-1", status: "emailed", score: 0.9, discoveredAt: "2026-11-02", updatedAt: "2026-11-02", replyKind: "interview", replySnippet: "Let us talk" },
+      ] }));
+      const view = buildOutreach(file);
+      expect(view.map((e) => e.id)).toEqual(["t2", "t1"]);
+      expect(view[0]?.replyKind).toBe("interview");
+      expect(view[0]?.tweetUrl).toContain("x.com");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("combines partial matches with imported portal rows", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "jev-report-"));
+    try {
+      writeFileSync(path.join(dir, "naukri.csv"), "Company,Role / Title,Job Link,Reason,Source,Fit Score\nExample,Backend Intern,https://example.invalid/job,manual portal,naukri,0.72\n");
+      const rows = [row({ "App. Status": "Needs you: partial match: stack 2/4", "Skip Reason": "partial match: stack 2/4", "Job ID": "p1", "Fit Score": "0.62", ATS: "greenhouse" })];
+      const view = buildByHand(rows, dir);
+      expect(view.some((v) => v.source === "naukri")).toBe(true);
+      expect(view.some((v) => v.reason.startsWith("partial match"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

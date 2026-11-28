@@ -13,6 +13,7 @@ import { INBOX, PATHS } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice } from "../jev/questions.js";
 import { Response, type QueueEntry } from "../jobs/queue.js";
+import type { OutreachEntry } from "../sources/xSchema.js";
 import { withStore, writeAtomic } from "../util/store.js";
 
 /** The few facts of an email this needs: who sent it, its subject, Gmail's own short preview, and when. */
@@ -65,6 +66,28 @@ export function candidatesFor(mail: MailBrief, applied: QueueEntry[]): QueueEntr
   });
 }
 
+const FREEMAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "proton.me", "protonmail.com"]);
+const addressOf = (from: string) => /<([^>]+)>/.exec(from)?.[1]?.trim().toLowerCase() ?? from.trim().toLowerCase();
+
+/**
+ * Which outreach entries an email could be about. Exact sender addresses always count. A domain
+ * alone counts only for a custom domain: a Gmail sender must match the exact address or a name in
+ * the email, or it could belong to anyone. Only sender, subject and Gmail's preview are used.
+ */
+export function candidatesForOutreach(mail: MailBrief, entries: OutreachEntry[]): OutreachEntry[] {
+  const sender = addressOf(mail.from);
+  const domain = sender.split("@")[1] ?? "";
+  const said = ` ${norm(`${mail.fromName} ${mail.subject} ${mail.snippet}`)} `;
+  return entries.filter((e) => {
+    if (e.email && e.email.trim().toLowerCase() === sender) return true;
+    if (domain && !FREEMAIL.has(domain) && e.email && addressOf(e.email).split("@")[1] === domain) return true;
+    const handle = e.founderHandle.replace(/^@/, "").toLowerCase();
+    if (handle.length >= INBOX.minCompanyChars && said.includes(` ${norm(handle)} `)) return true;
+    const company = companyKey(e.company ?? "");
+    return company.length >= INBOX.minCompanyChars && said.includes(` ${company} `);
+  });
+}
+
 /** One application among several at the same company: the one whose title the email names. */
 function byTitle(mail: MailBrief, entries: QueueEntry[]): QueueEntry | null {
   const said = norm(`${mail.subject} ${mail.snippet}`);
@@ -72,7 +95,7 @@ function byTitle(mail: MailBrief, entries: QueueEntry[]): QueueEntry | null {
   return named.length === 1 ? (named[0] as QueueEntry) : null;
 }
 
-export type Placed = { mail: MailBrief; kind: Response | null; entry: QueueEntry | null; sure: boolean; why: string };
+export type Placed = { mail: MailBrief; kind: Response | null; entry: QueueEntry | null; sure: boolean; why: string; outreachId?: string | undefined };
 
 const Seen = z.object({
   /** Emails already looked at, so each is read once. */
@@ -105,7 +128,37 @@ export const inboxQuery = (days: number) => `newer_than:${days}d -category:promo
  * Reads the mailbox for replies and places each one. `jev` is asked only about an email the rules
  * could not name, and only with its subject and Gmail's preview.
  */
-export async function readInbox(client: BriefClient, jev: JevClient | null, entries: QueueEntry[], o: { days?: number; file?: string } = {}): Promise<Placed[]> {
+type Verdict = { kind: Response | null; sure: boolean; why: string };
+
+/** Rules first; only an unclear email goes to JEV, with subject and Gmail preview and nothing else. */
+async function classify(mail: MailBrief, jev: JevClient | null): Promise<Verdict> {
+  let kind = kindByRules(mail.subject, mail.snippet);
+  let sure = kind !== null && kind !== "unclear";
+  if (!sure && jev) {
+    const answer = (await jev.decide(
+      { subject: mail.subject.slice(0, INBOX.subjectChars), preview: mail.snippet.slice(0, INBOX.snippetChars) },
+      {
+        kind: choice("What is this email from an employer about a job application?", {
+          confirmation: "It only confirms that the application was received",
+          rejection: "It says the candidate will not move forward",
+          assessment: "It asks the candidate to take a test, an assessment or a take-home exercise",
+          interview: "It asks to schedule an interview, a call or a conversation",
+          offer: "It makes a job offer",
+          other: "None of these: a newsletter, a job alert, an account notice, or anything else",
+        }),
+      },
+      "inbox",
+    )).kind;
+    // A refusal is kept for the person, never guessed from an email's words alone.
+    if (answer?.type !== "choice") return { kind: null, sure: false, why: "the decision model refused to judge this email" };
+    kind = answer.choice === "other" ? null : (answer.choice as Response);
+    sure = answer.confidence >= INBOX.jevConfidence;
+    if (answer.choice === "other" && sure) return { kind: null, sure: true, why: "it is not a reply to an application" };
+  }
+  return { kind: kind === "unclear" ? null : kind, sure, why: "" };
+}
+
+export async function readInbox(client: BriefClient, jev: JevClient | null, entries: QueueEntry[], o: { days?: number; file?: string; outreach?: OutreachEntry[] } = {}): Promise<Placed[]> {
   const applied = entries.filter((e) => e.status === "applied" || e.status === "submission_unknown");
   const before = loadInbox(o.file).seen;
   const out: Placed[] = [];
@@ -113,44 +166,24 @@ export async function readInbox(client: BriefClient, jev: JevClient | null, entr
     if (before[id]) continue;
     const mail = await client.brief(id);
     const candidates = candidatesFor(mail, applied);
-    // An email that names no company the person applied to is not about an application of theirs.
-    if (!candidates.length) {
-      out.push({ mail, kind: null, entry: null, sure: true, why: "it names no company you applied to" });
+    const founders = candidatesForOutreach(mail, o.outreach ?? []);
+    // An email that names no application and no founder is not a reply to anything we track.
+    if (!candidates.length && !founders.length) {
+      out.push({ mail, kind: null, entry: null, sure: true, why: "it names no company you applied to or founder you contacted" });
       continue;
     }
-    let kind = kindByRules(mail.subject, mail.snippet);
-    let sure = kind !== null && kind !== "unclear";
-    if (!sure && jev) {
-      const answer = (await jev.decide(
-        { subject: mail.subject.slice(0, INBOX.subjectChars), preview: mail.snippet.slice(0, INBOX.snippetChars) },
-        {
-          kind: choice("What is this email from an employer about a job application?", {
-            confirmation: "It only confirms that the application was received",
-            rejection: "It says the candidate will not move forward",
-            assessment: "It asks the candidate to take a test, an assessment or a take-home exercise",
-            interview: "It asks to schedule an interview, a call or a conversation",
-            offer: "It makes a job offer",
-            other: "None of these: a newsletter, a job alert, an account notice, or anything else",
-          }),
-        },
-        "inbox",
-      )).kind;
-      // A refusal is kept for the person, never guessed from an email's words alone.
-      if (answer?.type !== "choice") {
-        out.push({ mail, kind: null, entry: null, sure: false, why: "the decision model refused to judge this email" });
-        continue;
-      }
-      const a = answer;
-      kind = a.choice === "other" ? null : (a.choice as Response);
-      sure = a.confidence >= INBOX.jevConfidence;
-      if (a.choice === "other" && sure) {
-        out.push({ mail, kind: null, entry: null, sure: true, why: "it is not a reply to an application" });
-        continue;
-      }
+    const verdict = await classify(mail, jev);
+    const outreachId = founders.length === 1 ? founders[0]?.id : undefined;
+    if (verdict.why) {
+      out.push({ mail, kind: null, entry: null, sure: verdict.sure, why: verdict.why, outreachId });
+      continue;
+    }
+    if (!candidates.length) {
+      out.push({ mail, kind: verdict.kind, entry: null, sure: verdict.sure && !!verdict.kind && !!outreachId, why: founders.length > 1 ? "it could be several founders" : !verdict.sure ? "the tool could not tell what it says" : "", outreachId });
+      continue;
     }
     const entry = candidates.length === 1 ? (candidates[0] as QueueEntry) : byTitle(mail, candidates);
-    const named: Response | null = kind === "unclear" ? null : kind;
-    out.push({ mail, kind: named, entry, sure: sure && !!entry && named !== null, why: !entry ? `you applied to ${candidates.length} jobs at that company and the email names none` : !sure ? "the tool could not tell what it says" : "" });
+    out.push({ mail, kind: verdict.kind, entry, sure: verdict.sure && !!entry && verdict.kind !== null, why: !entry ? `you applied to ${candidates.length} jobs at that company and the email names none` : !verdict.sure ? "the tool could not tell what it says" : "", outreachId });
   }
   return out;
 }

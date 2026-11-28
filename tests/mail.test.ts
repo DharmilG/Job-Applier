@@ -7,6 +7,8 @@ import { MemoryStore } from "../src/accounts/secrets.js";
 import { workday } from "../src/accounts/workday.js";
 import { GMAIL } from "../src/config.js";
 import { connect, disconnect, gmailClient, loadGmail, senderOf, toMail } from "../src/mail/gmail.js";
+import { candidatesForOutreach } from "../src/mail/status.js";
+import type { OutreachEntry } from "../src/sources/xSchema.js";
 import { loadUsed, mailVerifier, queryFor, senderVerified, usable, whyNot, type Mail, type MailClient } from "../src/mail/verification.js";
 import { scrub } from "../src/util/redact.js";
 
@@ -272,5 +274,27 @@ describe("Gmail", () => {
     const c = gmailClient(store, { file: gmailFile, fetcher: (async () => json({ error: "invalid_grant" }, 400)) as typeof fetch });
     await expect(c?.search("x", 1)).rejects.toThrow(/gmail connect/);
     expect(gmailClient(new MemoryStore(), { file: path.join(dir, "none.json") })).toBeNull();
+  });
+});
+
+describe("founder reply matching", () => {
+  const entry = (over: Partial<OutreachEntry> = {}): OutreachEntry => ({
+    id: "t1", tweetUrl: "https://x.com/a/status/1", founderHandle: "alice", company: "Example Labs",
+    email: "alice@examplelabs.invalid", roleSummary: "Backend intern", status: "emailed",
+    discoveredAt: "2026-11-01", updatedAt: "2026-11-01", ...over,
+  });
+  const mailBrief = (from: string, fromName = "Alice", subject = "About the role") => ({
+    id: "m1", from, fromName, subject, snippet: "Thanks for reaching out", receivedAt: Date.parse("2026-11-02T10:00:00Z"),
+  });
+
+  it("matches an exact freemail sender but never its domain alone", () => {
+    expect(candidatesForOutreach(mailBrief("alice@gmail.com"), [entry({ email: "alice@gmail.com" })]).map((e) => e.id)).toEqual(["t1"]);
+    expect(candidatesForOutreach(mailBrief("someone-else@gmail.com", "Unknown"), [entry({ email: "alice@gmail.com" })])).toEqual([]);
+  });
+
+  it("matches a non-freemail custom domain and a handle or company in the words", () => {
+    expect(candidatesForOutreach(mailBrief("jobs@examplelabs.invalid"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
+    expect(candidatesForOutreach(mailBrief("random@elsewhere.invalid", "Alice"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
+    expect(candidatesForOutreach(mailBrief("random@elsewhere.invalid", "Unknown", "Example Labs hiring"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
   });
 });

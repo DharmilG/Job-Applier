@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -8,7 +8,8 @@ import { loadRows } from "../src/log/csv.js";
 import { candidatesFor, companyKey, inboxQuery, kindByRules, loadInbox, outcomeOf, readInbox, type BriefClient, type MailBrief } from "../src/mail/status.js";
 import { buildNeeds, questionFor, saveAnswers, Stale } from "../src/report/needs.js";
 import { applyStatusChange, Busy, fromThisPage, hasToken } from "../src/report/server.js";
-import { formatInbox, recordReplies, recordReply, settleReview } from "../src/run/inbox.js";
+import { formatInbox, recordOutreachReply, recordReplies, recordReply, settleReview } from "../src/run/inbox.js";
+import type { OutreachEntry } from "../src/sources/xSchema.js";
 
 const SENT = "2026-10-01T15:00:00.000Z";
 const LATER = Date.parse("2026-10-03T15:00:00.000Z");
@@ -253,5 +254,35 @@ describe("the dashboard server's door", () => {
     expect(hasToken(req({ "x-jev-token": "abc123" }), "abc123")).toBe(true);
     expect(hasToken(req({ "x-jev-token": "abc124" }), "abc123")).toBe(false);
     expect(hasToken(req({}), "abc123")).toBe(false);
+  });
+});
+
+describe("founder outreach replies", () => {
+  it("records a reply under the lock and keeps the CSV in step", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "jev-outreach-inbox-"));
+    const outreach = path.join(dir, "outreach.json");
+    const csvFile = path.join(dir, "outreach.csv");
+    const entry: OutreachEntry = {
+      id: "t1", tweetUrl: "https://x.com/alice/status/1", founderHandle: "alice", company: "Example Labs",
+      email: "alice@examplelabs.invalid", roleSummary: "Backend intern", status: "emailed",
+      discoveredAt: "2026-11-01", updatedAt: "2026-11-01",
+    };
+    try {
+      writeFileSync(outreach, JSON.stringify({ version: 1, entries: [entry] }));
+      expect(recordOutreachReply("t1", { id: "m1", kind: "interview", receivedAt: Date.parse("2026-11-02T10:00:00Z"), snippet: "Please schedule a call" }, { outreach, outreachCsv: csvFile })).toBe(true);
+      const saved = JSON.parse(readFileSync(outreach, "utf8")) as { entries: OutreachEntry[] };
+      expect(saved.entries[0]?.status).toBe("interview");
+      expect(saved.entries[0]?.replyKind).toBe("interview");
+      expect(saved.entries[0]?.replyMessageId).toBe("m1");
+      expect(readFileSync(csvFile, "utf8")).toContain("interview");
+      expect(recordOutreachReply("missing", { id: "m2", kind: "confirmation", receivedAt: 1, snippet: "" }, { outreach, outreachCsv: csvFile })).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports founder replies in the inbox summary without reading a body", () => {
+    const text = formatInbox({ recorded: [], outreach: ["t1"], toConfirm: 0, ignored: 0 });
+    expect(text).toMatch(/founder outreach reply/);
   });
 });
