@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "tweetUrl": "https://x.com/example/status/1",
+      "founderHandle": "example founder",
+      "email": "founder@example.invalid",
+      "dm": null,
+      "roleSummary": "Backend intern, Bengaluru",
+      "score": 0.72,
+      "status": "new"
+    }
+  ]
+}

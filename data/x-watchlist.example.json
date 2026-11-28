@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "handle": "example founder",
+      "discoveredAt": "2026-01-01T00:00:00.000Z",
+      "lastCheckedAt": null,
+      "lastSeenTweetId": null,
+      "hitCount": 0,
+      "followed": false
+    }
+  ]
+}

@@ -22,6 +22,14 @@ data/runs/
 documents/*
 !documents/README.md
 data/imports/
+data/x-watchlist.json
+data/outreach.json
+data/companies-target.json
+data/writer-inbox.json
+data/gpu-slot.json
+data/runs/chrome.pid
+data/*.local.json
+applications/outreach.csv
 
 # node
 node_modules/

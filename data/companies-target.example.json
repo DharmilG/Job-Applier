@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "boards": [
+    { "ats": "greenhouse", "slug": "example-product", "company": "Example Product", "region": "India" },
+    { "ats": "lever", "slug": "example-remote", "company": "Example Remote", "region": "APAC Remote" },
+    { "ats": "ashby", "slug": "example-startup", "company": "Example Startup", "region": "Worldwide" }
+  ],
+  "ycSlugs": ["example-startup"]
+}

@@ -38,8 +38,36 @@ const needs: Needs = {
 };
 const automation = { running: true, stopAsked: false, policy: null, policyError: "", defaults: Policy.parse({}), limits: { maxTarget: DAILY.maxTarget, perBoard: DAILY.perBoard, perEmployerPerDay: DAILY.perEmployerPerDay, gapMinutes: [3, 6], maxMinutes: DAILY.maxMinutes }, schedule: { on: false, at: "09:00", next: null }, timezone: "America/Vancouver", today: [] };
 
+/**
+ * Windows keeps files in a Chrome profile open for a short while after the process exits. Wait for
+ * the child to be gone, then retry only EPERM, so a clean run never fails on the cleanup alone.
+ */
+async function removeProfile(dir: string, child: ChildProcess | undefined): Promise<void> {
+  if (!dir) return;
+  if (child && child.exitCode === null) child.kill();
+  if (child) for (let i = 0; i < 40 && child.exitCode === null; i++) await sleep(50);
+  // Chrome starts child processes that keep the profile open after the parent exits. On Windows,
+  // kill the whole tree before cleaning up, the same way a timed-out writer is stopped.
+  if (process.platform === "win32" && child?.pid) {
+    await new Promise<void>((r) => {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", env: childEnv(), windowsHide: true });
+      killer.on("error", () => r());
+      killer.on("close", () => r());
+    });
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM" || attempt >= 39) throw err;
+      await sleep(250);
+    }
+  }
+}
+
 describe.skipIf(!existsSync(BROWSER.chromePath))("the dashboard page in a real browser", () => {
-  let chrome: ChildProcess;
+  let chrome: ChildProcess | undefined;
   let server: Server;
   let origin = "";
   let port = 0;
@@ -84,11 +112,9 @@ describe.skipIf(!existsSync(BROWSER.chromePath))("the dashboard page in a real b
   }, 90_000);
 
   afterAll(async () => {
-    chrome?.kill();
     await new Promise<void>((r) => server.close(() => r()));
-    await sleep(300);
-    rmSync(profile, { recursive: true, force: true });
-  });
+    await removeProfile(profile, chrome);
+  }, 30_000);
 
   it("draws its screens, and sends an answer with the token and only what was typed", async () => {
     const tab = (await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json()) as Target;
