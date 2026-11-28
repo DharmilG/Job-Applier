@@ -256,6 +256,16 @@ export const PLACE_MULTIPLIER = {
   elsewhere: 0.5,
 } as const;
 
+/** Fit bands. An exact match may go out unattended; a partial one is for the person to apply by hand. */
+export const MATCH = {
+  exact: 0.85,
+  partial: 0.55,
+  /** A 0..4 stack score of at least this value is needed for the exact band. */
+  minStack: 3,
+  /** Probability that the posting accepts the candidate's region, 0..1. */
+  minRemoteRegion: 0.8,
+} as const;
+
 /** What the person asked for, in the fit score: weight of the area match when they named areas, and the level fit of the kind of job they did not ask for. */
 export const WANTS = {
   areaWeight: 0.15,

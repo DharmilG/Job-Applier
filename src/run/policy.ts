@@ -18,6 +18,10 @@ export const Policy = z.object({
   levels: z.array(z.enum(["internship", "new_grad"])).default([]),
   /** The lowest fit score a job may have. */
   minScore: z.number().min(0).max(1).default(DISCOVER.applyThreshold),
+  /** Let an exact match be sent without a person at the keyboard. Off by default. */
+  autoApprove: z.boolean().default(false),
+  /** The weakest band auto-approve may send. */
+  minBand: z.enum(["exact", "partial"]).default("exact"),
   /** Which job boards, by the name in the queue: greenhouse, lever, ashby, workday and so on. Empty means every board the tool fills. */
   boards: z.array(z.string()).default([]),
   /** Employers never applied to by the daily run. A name here matches any company whose name contains it. */
@@ -44,6 +48,11 @@ export function policyRefuses(e: QueueEntry, p: Policy): string | null {
   if (excluded) return `you excluded ${excluded}`;
   if (p.boards.length && !p.boards.includes(e.job.ats)) return `${e.job.ats} is not one of your boards`;
   if ((e.fit?.score ?? 0) < p.minScore) return `its fit score is under ${p.minScore}`;
+  if (p.autoApprove) {
+    const band = e.matchBand ?? "none";
+    if (band === "none") return "it has no exact or partial match band";
+    if (p.minBand === "exact" && band !== "exact") return "it is a partial match, which is never sent unattended";
+  }
   const tier = e.fit?.locationTier;
   if (p.where.length && !(tier && (p.where as string[]).includes(tier))) return `it is not in ${p.where.join(", ")}`;
   const level = (e.fit?.answers.level as { choice?: string } | undefined)?.choice;

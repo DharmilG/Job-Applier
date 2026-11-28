@@ -26,6 +26,7 @@ import { loadProfile, type Profile } from "../profile/schema.js";
 import { limiter, paced, spacer } from "../util/pace.js";
 import { withGpu } from "../util/gpuSlot.js";
 import { outcomeOf } from "./outcome.js";
+import { loadPolicy } from "./policy.js";
 import { documentPolicy, tailorJob } from "../documents/tailor.js";
 import { printFill } from "./print.js";
 
@@ -512,6 +513,15 @@ async function walk(jev: JevClient, profile: Profile, e: QueueEntry, first: Fill
   }
 }
 
+/** Only an exact match inside a standing auto-approve policy may be sent without a person at the keyboard. */
+function mayAutoSubmit(jobId: string): boolean {
+  const policy = loadPolicy();
+  if (!policy?.autoApprove) return false;
+  const band = loadQueue().entries.find((e) => e.job.id === jobId)?.matchBand ?? "none";
+  if (band === "none") return false;
+  return policy.minBand === "partial" || band === "exact";
+}
+
 /** Records what became of one job, and sends its form when it is ready and sending was asked for. True when the application went through. */
 async function settle(jev: JevClient, r: FillReport, o: RunOptions): Promise<boolean> {
   const outcome = outcomeOf(r, RUN.maxPages);
@@ -522,7 +532,7 @@ async function settle(jev: JevClient, r: FillReport, o: RunOptions): Promise<boo
     return false;
   }
   if (o.fillOnly) return false;
-  if (outcome.action === "send") return o.submit ? submitAndRecord(jev, r.jobId, false) : false;
+  if (outcome.action === "send") return o.submit && mayAutoSubmit(r.jobId) ? submitAndRecord(jev, r.jobId, false) : false;
   const rec = record(r.jobId, outcome.action, outcome.reason, {}, outcome.waitingFor ?? null);
   if (outcome.action === "awaiting_user_action" || outcome.action === "awaiting_email_verification") {
     // A sign-in only the person can finish: the page stays open for them, they are told, and the run moves on.

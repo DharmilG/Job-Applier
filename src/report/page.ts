@@ -138,6 +138,8 @@ ${embedded}
       '<div><label>Kinds: internship, new_grad (empty: both)</label><input type="text" id="pLevels" value="' + esc(list(p.levels)) + '"></div>' +
       '<div><label>Boards: greenhouse, lever, ashby, workday (empty: all)</label><input type="text" id="pBoards" value="' + esc(list(p.boards)) + '"></div>' +
       '<div><label>Employers never to apply to</label><input type="text" id="pExclude" value="' + esc(list(p.excludeEmployers)) + '"></div>' +
+      '<div><label><input type="checkbox" id="pAuto"' + (p.autoApprove ? " checked" : "") + '> Send exact matches without asking</label>' +
+      '<label>Weakest band that may be sent<select id="pBand"><option value="exact"' + (p.minBand === "exact" ? " selected" : "") + '>exact only</option><option value="partial"' + (p.minBand === "partial" ? " selected" : "") + '>partial (not recommended)</option></select></label></div>' +
       '<div><label>Documents</label><label><input type="checkbox" id="pTailor"' + (p.documents.tailor ? " checked" : "") + '> A resume written for each job</label><label><input type="checkbox" id="pCover"' + (p.documents.cover ? " checked" : "") + "> A cover letter where a form has a box for one</label></div>" +
       '</div><button class="btn" id="pSave">Save rules</button><span class="saved" id="saved-policy"></span>' +
       '<p class="note">A run reads these rules when it starts. A change you save while one is working applies from the next run.</p>' +
@@ -220,7 +222,7 @@ ${embedded}
     }
     const mok = t.closest("[data-mail-ok]"); if (mok) { const box = mok.closest("[data-mail]"); const jobId = box.querySelector("[data-mjob]").value; if (!jobId) return; await act("/api/mail", { id: mok.dataset.mailOk, jobId, kind: box.querySelector("[data-mkind]").value }); return; }
     const mno = t.closest("[data-mail-no]"); if (mno) { await act("/api/mail", { id: mno.dataset.mailNo }); return; }
-    if (t.id === "pSave") { await act("/api/policy", { target: Number($("#pTarget").value), jevBudgetUsd: Number($("#pBudget").value), minScore: Number($("#pScore").value), where: words("pWhere"), levels: words("pLevels"), boards: words("pBoards"), excludeEmployers: words("pExclude"), documents: { tailor: $("#pTailor").checked, cover: $("#pCover").checked } }, "saved-policy"); return; }
+    if (t.id === "pSave") { await act("/api/policy", { target: Number($("#pTarget").value), jevBudgetUsd: Number($("#pBudget").value), minScore: Number($("#pScore").value), where: words("pWhere"), levels: words("pLevels"), boards: words("pBoards"), excludeEmployers: words("pExclude"), autoApprove: $("#pAuto").checked, minBand: $("#pBand").value, documents: { tailor: $("#pTailor").checked, cover: $("#pCover").checked } }, "saved-policy"); return; }
     if (t.id === "autoPause") { await act("/api/schedule", { on: false }, "saved-auto"); return; }
     if (t.id === "autoStop") { await act("/api/stop", {}, "saved-auto"); return; }
   });

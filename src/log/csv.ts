@@ -131,7 +131,8 @@ export type ManualRecord = Record<(typeof MANUAL_COLUMNS)[number], string>;
  */
 export function manualRecords(rows: Row[]): ManualRecord[] {
   return rows
-    .filter((r) => MANUAL_STATUSES.includes(statusKeyOf(r["App. Status"])))
+    // A partial match is held for the person even though no form was opened for it.
+    .filter((r) => MANUAL_STATUSES.includes(statusKeyOf(r["App. Status"])) || /^partial match:/.test(r["Skip Reason"]))
     .map((r) => ({ company: r.Company, role: r["Role / Title"], location: r.Location, reason: r["Skip Reason"] || r["App. Status"].replace(/^[^:]*:\s*/, ""), job_link: r["Job Link"], fit_score: r["Fit Score"], ats: r.ATS, posted_on: r["Posted On"], job_id: r["Job ID"] }))
     .sort((a, b) => Number(b.fit_score || 0) - Number(a.fit_score || 0));
 }

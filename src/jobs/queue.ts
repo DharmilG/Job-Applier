@@ -9,6 +9,7 @@ import { PATHS } from "../config.js";
 import { withStore, writeAtomic } from "../util/store.js";
 import { Answer } from "../jev/types.js";
 import type { FitResult } from "./rate.js";
+import { bandOf, partialReason } from "./matchBand.js";
 import { jobId, type Job } from "./normalize.js";
 
 /**
@@ -73,6 +74,8 @@ export const QueueEntry = z.object({
     })
     .nullable(),
   preFilterReason: z.string().nullable(),
+  /** Bands decide what may be sent unattended. Older entries default to "none". */
+  matchBand: z.enum(["exact", "partial", "none"]).optional(),
   status: QueueStatus,
   statusReason: z.string().nullable(),
   attempts: z.number().int(),
@@ -142,12 +145,15 @@ export function mutateQueue<T>(fn: (q: QueueFile) => T, file = PATHS.queue): T {
 
 export function entryFor(job: Job, fit: FitResult | null, preFilterReason: string | null, previous?: QueueEntry): QueueEntry {
   const now = new Date().toISOString();
+  const band = bandOf(fit);
   const fresh: QueueEntry = {
     job: job as QueueEntry["job"],
     fit: fit as QueueEntry["fit"],
     preFilterReason,
-    status: fit?.decision === "apply" ? "queued" : "skipped",
-    statusReason: preFilterReason ?? fit?.skipReason ?? (fit?.decision === "below_threshold" ? `score ${fit.score} below threshold` : null),
+    matchBand: band,
+    // A partial match never goes into the fill queue: it is listed for the person to apply by hand.
+    status: band === "partial" ? "needs_review" : fit?.decision === "apply" ? "queued" : "skipped",
+    statusReason: band === "partial" ? partialReason(fit) : preFilterReason ?? fit?.skipReason ?? (fit?.decision === "below_threshold" ? `score ${fit.score} below threshold` : null),
     attempts: 0,
     discoveredAt: now,
     updatedAt: now,
@@ -162,7 +168,8 @@ export function entryFor(job: Job, fit: FitResult | null, preFilterReason: strin
   // Keep what a run or a person decided, and the history; refresh the job and rating. A skip the search itself
   // decided is the search's to decide again: the job may be wanted now, or skipped for another reason, and the
   // reason on the record has to be the one that holds today.
-  const bySearch = previous.status === "skipped" && (previous.statusReason === previous.preFilterReason || previous.statusReason === (previous.fit?.skipReason ?? null) || /^score .* below threshold$/.test(previous.statusReason ?? ""));
+  const bySearch = (previous.status === "skipped" && (previous.statusReason === previous.preFilterReason || previous.statusReason === (previous.fit?.skipReason ?? null) || /^score .* below threshold$/.test(previous.statusReason ?? "")))
+    || (previous.status === "needs_review" && /^partial match:/.test(previous.statusReason ?? ""));
   const keepStatus = KEPT_ON_REDISCOVERY.includes(previous.status) && !bySearch;
   return {
     ...fresh,

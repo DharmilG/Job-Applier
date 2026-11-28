@@ -60,11 +60,18 @@ export const FIT_QUESTIONS: Questions = {
   needs_advanced_degree: noul("Does the posting require (not merely prefer) a Master's degree or PhD?"),
   work_auth: choice("What does the posting require for work authorization?", {
     canada_ok: "Canadian work authorization is enough, or the role is in Canada with no restriction stated",
+    india_ok: "Indian work authorization is enough, or the role is in India with no restriction stated",
     us_sponsors: "The role is in the United States and the posting says sponsorship is available or possible",
     us_no_sponsorship: "The role is in the United States and the posting says no sponsorship, or must be authorized without sponsorship",
     us_citizenship_required: "US citizenship, a security clearance, or ITAR eligibility is required",
+    eu_or_uk_only: "The role is limited to candidates already authorized in the EU or the United Kingdom",
+    apac_remote: "Remote and open to candidates in India or elsewhere in APAC",
     remote_global: "Remote and open to candidates in any country",
     unclear: "Not stated and not inferable",
+  }),
+  remote_region_eligible: noul("Is this role open to a candidate in one of the places the candidate named, or to remote applicants from those places? Treat US-only, EU-only and UK-only remote as false.", {
+    true: "The location or remote rule includes India, an APAC place the candidate named, or the world",
+    false: "The role or its remote restriction is limited to a region the candidate did not name, such as the US, EU or UK only",
   }),
   term: choice("Which term or start does this posting target?", termCriteria(4, new Date().getUTCFullYear() + 1)),
   graduation_excluded: noul("Does the posting require a graduation date or year of study the candidate does not meet?"),
@@ -132,7 +139,8 @@ export function buildFitState(job: Job, profile: Profile, now = new Date()): Rec
 export function ratingKey(job: Job, profile: Profile): string {
   const state = buildFitState(job, profile, new Date(0)) as { job: Record<string, unknown>; candidate: unknown };
   const { posted_days_ago: _age, ...posting } = state.job;
-  return hashOf({ id: job.id, posting, candidate: state.candidate, questions: fitQuestions(profile) });
+  // Version bumped when the India/APAC region question was added: older ratings lack that answer.
+  return hashOf({ version: 2, id: job.id, posting, candidate: state.candidate, questions: fitQuestions(profile) });
 }
 
 /** Rates a posting. With a cache, an unchanged posting gets the answers JEV gave before, and the score is worked out afresh for today. */
@@ -161,6 +169,7 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   const codeTier = locationTier(job.locations);
   const tier: LocationTier = codeTier !== "unclear" ? codeTier : ((c("location_tier")?.choice as LocationTier | undefined) ?? "unclear");
 
+  const regionAnswer = a("remote_region_eligible");
   let skipReason: string | null = null;
   if (["is_software_role", "level", "work_auth"].some(refused)) skipReason = "the decision model refused a core judgement";
   else if (n("is_software_role") < 0.5) skipReason = "not a software role";
@@ -169,6 +178,8 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   else if (n("needs_advanced_degree") > 0.7) skipReason = "advanced degree required";
   else if (c("work_auth")?.choice === "us_no_sponsorship" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.authorized) skipReason = "US role, no sponsorship";
   else if (c("work_auth")?.choice === "us_citizenship_required" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.citizen) skipReason = "US citizenship or clearance required";
+  else if (c("work_auth")?.choice === "eu_or_uk_only" && (c("work_auth")?.confidence ?? 0) >= 0.5) skipReason = "EU or UK only";
+  else if (regionAnswer?.type === "noul" && regionAnswer.noul < 0.5) skipReason = "the role is not open to your region";
   else if (job.ats === "other" && n("needs_account") > 0.9) skipReason = "needs an account to apply";
   else if (n("requires_references") > 0.85) skipReason = "references required";
   else if (levelRefusedByTitle(job.title, wants)) skipReason = levelRefusedByTitle(job.title, wants);
