@@ -5,22 +5,34 @@
  * the token it gave that page when it started.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
 import { z } from "zod";
-import { DAILY, PATHS, REPORT } from "../config.js";
+import { DAILY, LIVE, PATHS, PACE_PRESETS, REPORT, ROOT, jevEndpoint, writerBackend } from "../config.js";
 import { loadQueue, mutateQueue, Response as ReplyKind, RUN_OWNED, updateEntry } from "../jobs/queue.js";
 import { loadRows, saveRows, upsertEntry } from "../log/csv.js";
 import { loadDaily, localDay, requestStop, stopRequested } from "../run/daily.js";
 import { settleReview } from "../run/inbox.js";
 import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
-import { currentRun, withStore, writeAtomic } from "../util/store.js";
+import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
 import { buildByHand, buildOutreach, buildReport, StatusChange } from "./data.js";
 import { OUTREACH_STATUSES } from "../sources/xSchema.js";
 import { mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
 import { reportPage } from "./page.js";
+import { loadProfile, ProfileSchema } from "../profile/schema.js";
+import { discover } from "../discover.js";
+import { addJob } from "../jobs/addJob.js";
+import { JevClient } from "../jev/client.js";
+import { TargetFile } from "../sources/companiesTarget.js";
+import { pipeline, submitAndRecord, takeJobs } from "../run/pipeline.js";
+import { emit, subscribe } from "../run/events.js";
+import { listJobs, startJob } from "../run/jobs.js";
+import { bothLocal } from "../util/gpuSlot.js";
+import { listTargets, Page } from "../browser/cdp.js";
 
 /** Applies one change from the page: the queue entry and the record row both move. A job a live run is working on is refused. */
 export function applyStatusChange(c: StatusChange, files: { queue?: string; rows?: string } = {}): { company: string; title: string } {
@@ -79,7 +91,7 @@ const readBody = (req: IncomingMessage) =>
     req.on("error", reject);
   });
 
-const send = (res: ServerResponse, status: number, type: string, body: string) => {
+const send = (res: ServerResponse, status: number, type: string, body: string | Buffer) => {
   res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
   res.end(body);
 };
@@ -108,18 +120,106 @@ const Show = z.object({ id: z.string().min(1).max(64) });
 const Schedule = z.object({ on: z.boolean(), at: z.string().max(5).optional() });
 const MailAnswer = z.object({ id: z.string().min(1).max(128), jobId: z.string().max(64).optional(), kind: ReplyKind.optional() });
 const OutreachChange = z.object({ id: z.string().min(1).max(512), status: z.enum(OUTREACH_STATUSES) });
+const DiscoverRequest = z.object({ source: z.enum(["all", "greenhouse", "lever", "ashby", "yc", "indiaLists", "remoteApis", "jobswithpay"]).default("all"), company: z.string().min(1).max(120).optional(), limit: z.number().int().min(1).max(200).optional() });
+const CompanyRequest = z.object({ action: z.enum(["add", "toggle"]), ats: z.enum(["greenhouse", "lever", "ashby"]).optional(), slug: z.string().min(1).max(120), company: z.string().min(1).max(120).optional(), region: z.string().max(120).optional() });
+const AddJobRequest = z.object({ url: z.string().url().max(2000) });
+const FillRequest = z.object({ ids: z.array(z.string().min(1).max(64)).max(50).optional(), count: z.number().int().min(1).max(25).optional(), mode: z.enum(["manual", "auto", "hands_free"]).optional(), resume: z.enum(["default", "go"]).optional() });
+const ApproveRequest = z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(50) });
+const SendRequest = z.object({ ids: z.array(z.string().min(1).max(64)).max(50).optional() });
+const ProfileRequest = z.object({ section: z.enum(["profile", "bank", "voice", "policy", "targets"]), value: z.unknown() });
+
+const UI_DIST = path.join(ROOT, "ui", "dist");
+
+/** Serves the built React app when present. Static paths are confined to ui/dist. */
+function serveUi(res: ServerResponse, pathname: string, token: string): boolean {
+  const rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
+  const file = path.resolve(UI_DIST, rel);
+  if (!existsSync(UI_DIST) || !file.startsWith(UI_DIST + path.sep)) return false;
+  if (!existsSync(file) || !statSync(file).isFile()) return false;
+  const body = readFileSync(file);
+  if (file.endsWith(".html")) {
+    const html = body.toString("utf8").replace("__JEV_TOKEN__", token);
+    send(res, 200, "text/html; charset=utf-8", html);
+  } else {
+    const type = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : file.endsWith(".svg") ? "image/svg+xml" : "application/octet-stream";
+    send(res, 200, type, body);
+  }
+  return true;
+}
 
 /** Starts the server and returns the address it listens on. */
 export function startReportServer(port: number = REPORT.port): Promise<string> {
   const token = randomBytes(24).toString("hex");
   const json = (res: ServerResponse, body: unknown, status = 200) => send(res, status, "application/json", JSON.stringify(body));
+  const liveClients = new Set<ServerResponse>();
+  let stopScreencast: (() => Promise<void>) | undefined;
+  subscribe((event) => {
+    const line = `data: ${JSON.stringify(event)}\n\n`;
+    for (const client of liveClients) client.write(line);
+  });
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       // Only this machine's own page may talk to the server: a web page elsewhere must not be able to read the records or change anything.
       if (!fromThisPage(req, port)) return send(res, 403, "text/plain", "forbidden");
       if (req.method === "GET") {
-        if (url.pathname === "/") return send(res, 200, "text/html; charset=utf-8", reportPage(null, token));
+        if (url.pathname === "/") {
+          if (serveUi(res, "/", token)) return;
+          return send(res, 200, "text/html; charset=utf-8", reportPage(null, token));
+        }
+        if (url.pathname.startsWith("/api/")) {
+          // API routes continue below; static assets are served only from ui/dist.
+        } else if (serveUi(res, url.pathname, token)) return;
+        if (url.pathname === "/api/live/stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+          res.write(": connected\n\n");
+          liveClients.add(res);
+          if (!stopScreencast) {
+            const targets = (await listTargets()) ?? [];
+            const page = targets[0] ? await Page.attach(targets[0]) : null;
+            if (page) stopScreencast = await page.startScreencast((frame) => emit({ type: "frame", data: frame.data, url: frame.url, jobId: "", at: new Date().toISOString() }));
+          }
+          const heartbeat = setInterval(() => res.write(": ping\n\n"), LIVE.heartbeatMs);
+          res.on("close", () => {
+            clearInterval(heartbeat);
+            liveClients.delete(res);
+            if (!liveClients.size && stopScreencast) {
+              void stopScreencast();
+              stopScreencast = undefined;
+            }
+          });
+          return;
+        }
+        if (url.pathname === "/api/engine/status") {
+          const rows = loadRows();
+          const today = localDay(new Date());
+          let reachable = false;
+          try {
+            const r = await fetch(jevEndpoint(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "probe", state: "ok", questions: { ok: { type: "noul", instructions: "Is the text ok?" } } }), signal: AbortSignal.timeout(2500) });
+            reachable = r.status < 500;
+          } catch {
+            reachable = false;
+          }
+          const sentToday = rows.filter((r) => r["Applied On"].slice(0, 10) === today).length;
+          return json(res, { decisionServer: { reachable, endpoint: jevEndpoint() }, writer: writerBackend(), gpu: { bothLocal: bothLocal() }, pace: loadPolicy()?.pace ?? null, preset: loadPolicy()?.pace ? PACE_PRESETS[loadPolicy()?.pace as keyof typeof PACE_PRESETS] : null, today: { sent: sentToday, limit: loadPolicy()?.target ?? DAILY.target }, run: currentRun(), jobs: listJobs() });
+        }
+        if (url.pathname === "/api/jobs") return json(res, listJobs());
+        if (url.pathname === "/api/profile") {
+          return json(res, {
+            profile: loadProfile(),
+            bank: existsSync(PATHS.bank) ? JSON.parse(readFileSync(PATHS.bank, "utf8")) : {},
+            voice: existsSync(PATHS.voice) ? readFileSync(PATHS.voice, "utf8") : "",
+            policy: loadPolicy(),
+            targets: existsSync(PATHS.companiesTarget) ? JSON.parse(readFileSync(PATHS.companiesTarget, "utf8")) : {},
+          });
+        }
+        const resumeMatch = /^\/api\/resume\/(default|go)$/.exec(url.pathname);
+        if (resumeMatch) {
+          const profile = loadProfile();
+          const file = resumeMatch[1] === "go" ? profile.resumeVariants?.go?.path : profile.resume.path;
+          if (!file || !existsSync(file)) return send(res, 404, "text/plain", "no such resume");
+          return send(res, 200, "application/pdf", readFileSync(file));
+        }
         if (url.pathname === "/api/data") return json(res, { ...buildReport(loadRows()), run: currentRun() });
         if (url.pathname === "/api/needs") return json(res, buildNeeds(loadQueue().entries));
         if (url.pathname === "/api/outreach") return json(res, buildOutreach());
@@ -171,6 +271,87 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         });
         saveOutreachCsv(entries);
         console.log(`outreach ${p.data.id} → ${p.data.status}`);
+        return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/discover") {
+        const p = DiscoverRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("discover", async () => discover(loadProfile(), new JevClient(), { ...(p.data.limit !== undefined ? { limit: p.data.limit } : {}), log: (line) => emit({ type: "job", jobId: job.id, state: line.slice(0, 200), at: new Date().toISOString() }) }));
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/companies") {
+        const p = CompanyRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const file = PATHS.companiesTarget;
+        withStore(() => {
+          let target: z.infer<typeof TargetFile> = TargetFile.parse({});
+          if (existsSync(file)) {
+            try { target = TargetFile.parse(JSON.parse(readFileSync(file, "utf8"))); } catch { target = TargetFile.parse({}); }
+          }
+          const found = target.boards.find((b) => b.slug.toLowerCase() === p.data.slug.toLowerCase());
+          if (p.data.action === "toggle" && found) found.region = found.region ? "" : "enabled";
+          if (p.data.action === "add" && !found && p.data.ats) target.boards.push({ ats: p.data.ats, slug: p.data.slug, company: p.data.company ?? p.data.slug, region: p.data.region ?? "" });
+          writeAtomic(file, JSON.stringify(target, null, 2));
+        });
+        return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/jobs/add") {
+        const p = AddJobRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const entry = await addJob(new JevClient(), loadProfile(), p.data.url);
+        return json(res, { ok: true, jobId: entry.job.id });
+      }
+      if (url.pathname === "/api/apply/fill") {
+        const p = FillRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("apply-fill", async () => {
+          const release = acquireRun("api-fill");
+          try {
+            const entries = takeJobs(p.data.ids ?? [], { count: p.data.count ?? 1, dry: false });
+            return pipeline(entries, { submit: false, dry: false, fresh: false, quiet: true, mode: p.data.mode ?? "manual", phase: "fill" });
+          } finally {
+            release();
+          }
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/apply/approve" || url.pathname === "/api/apply/undo") {
+        const p = ApproveRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const approve = url.pathname.endsWith("approve");
+        mutateQueue((q) => {
+          for (const e of q.entries) if (p.data.ids.includes(e.job.id)) e.approvedAt = approve ? new Date().toISOString() : null;
+          return q;
+        });
+        return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/apply/send") {
+        const p = SendRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("apply-send", async () => {
+          const release = acquireRun("api-send");
+          try {
+            const jev = new JevClient();
+            const ids = p.data.ids ?? loadQueue().entries.filter((e) => e.approvedAt && !["applied", "submission_unknown"].includes(e.status)).map((e) => e.job.id);
+            const sent: string[] = [];
+            for (const id of ids) if (await submitAndRecord(jev, id, false)) sent.push(id);
+            return { sent };
+          } finally {
+            release();
+          }
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/profile") {
+        const p = ProfileRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        withStore(() => {
+          if (p.data.section === "profile") writeAtomic(PATHS.profile, JSON.stringify(ProfileSchema.parse(p.data.value), null, 2) + "\n");
+          else if (p.data.section === "bank") writeAtomic(PATHS.bank, JSON.stringify(z.record(z.string(), z.string()).parse(p.data.value), null, 2) + "\n");
+          else if (p.data.section === "voice") writeAtomic(PATHS.voice, z.string().min(1).parse(p.data.value));
+          else if (p.data.section === "policy") writeAtomic(PATHS.policy, JSON.stringify(Policy.parse(p.data.value), null, 2) + "\n");
+          else writeAtomic(PATHS.companiesTarget, JSON.stringify(TargetFile.parse(p.data.value), null, 2) + "\n");
+        });
         return json(res, { ok: true });
       }
       if (url.pathname === "/api/show") {

@@ -6,7 +6,7 @@
  */
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { BROWSER, childEnv, PATHS } from "../config.js";
+import { BROWSER, childEnv, LIVE, PATHS } from "../config.js";
 import { safeUrl } from "../util/redact.js";
 import { writeAtomic } from "../util/store.js";
 
@@ -129,6 +129,8 @@ export class Page {
   private helpers = "";
   /** Set when the tab's own page has loaded again since the helpers were put in. */
   private stale = false;
+  /** A screencast runs only while the viewer is subscribed. */
+  private screencastStop: (() => Promise<void>) | undefined;
   private constructor(private ws: WebSocket, readonly targetId: string) {}
 
   static async attach(target: Target): Promise<Page> {
@@ -211,6 +213,31 @@ export class Page {
     set.add(handler);
     this.listeners.set(method, set);
     return () => void set.delete(handler);
+  }
+
+  /**
+   * Streams viewport frames while a viewer is attached. Frames on a sign-in page, or on any page
+   * with a password box, are dropped before they reach a subscriber, and are never written to disk.
+   */
+  async startScreencast(onFrame: (frame: { data: string; url: string }) => void): Promise<() => Promise<void>> {
+    if (this.screencastStop) return this.screencastStop;
+    const off = this.on("Page.screencastFrame", async (params) => {
+      const sessionId = params.sessionId as string | undefined;
+      if (sessionId) await this.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+      const url = (params.metadata as { url?: string } | undefined)?.url ?? this.mainUrl;
+      if (LIVE.blockedUrl.test(url)) return;
+      const hasPassword = await this.evaluate<boolean>("!!document.querySelector('input[type=password]')").catch(() => true);
+      if (hasPassword) return;
+      onFrame({ data: params.data as string, url });
+    });
+    await this.send("Page.startScreencast", { format: LIVE.format, quality: LIVE.quality, maxWidth: LIVE.maxWidth, everyNthFrame: LIVE.everyNthFrame });
+    const stop = async () => {
+      off();
+      await this.send("Page.stopScreencast").catch(() => undefined);
+      this.screencastStop = undefined;
+    };
+    this.screencastStop = stop;
+    return stop;
   }
 
   /** The tab's own frame, as the browser knows it: its id and its address. A page cannot change what this says. */

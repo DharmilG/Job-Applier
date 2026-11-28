@@ -278,6 +278,21 @@ export const PLACE_MULTIPLIER = {
   elsewhere: 0.5,
 } as const;
 
+/** Local engine presets. These govern this private branch's cadence when selected in data/policy.json. */
+export const PACE_PRESETS = {
+  careful: { perWindow: 3, windowMs: 30 * 60_000, perBoardPerDay: 5, perEmployerPerDay: 1, perEmployerWindowDays: 7, warning: "" },
+  steady: { perWindow: 5, windowMs: 15 * 60_000, perBoardPerDay: 8, perEmployerPerDay: 1, perEmployerWindowDays: 1, warning: "" },
+  fast: { perWindow: 8, windowMs: 5 * 60_000, perBoardPerDay: 12, perEmployerPerDay: 2, perEmployerWindowDays: 1, warning: "Boards may ask for emailed codes when many go out quickly." },
+} as const;
+export type PacePreset = keyof typeof PACE_PRESETS;
+
+/** The live viewer never streams password or sign-in pages. */
+export const LIVE = {
+  format: "jpeg", quality: 60, maxWidth: 1280, everyNthFrame: 2,
+  blockedUrl: /(^|\/)(login|signin|sign-in|auth|authenticate|verify|account)(\/|$|\?)/i,
+  heartbeatMs: 15_000,
+} as const;
+
 /** Fit bands. An exact match may go out unattended; a partial one is for the person to apply by hand. */
 export const MATCH = {
   exact: 0.85,

@@ -117,7 +117,7 @@ program
 
 // ------------------------------------------------------------------- apply
 
-type ApplyOptions = { count: number; dry?: boolean; submit?: boolean; hold?: boolean; fresh?: boolean; json?: boolean; tailor?: boolean; cover?: boolean; plain?: boolean; resubmit?: boolean; phase?: "fill" | "submit" };
+type ApplyOptions = { count: number; dry?: boolean; submit?: boolean; hold?: boolean; fresh?: boolean; json?: boolean; tailor?: boolean; cover?: boolean; plain?: boolean; resubmit?: boolean; phase?: "fill" | "submit"; mode?: "manual" | "auto" | "hands_free" };
 
 /** Takes the browser for a command that drives it, tidies what an interrupted run left, and gives the lock back when the work ends. */
 async function inRun<T>(command: string, work: () => Promise<T>): Promise<T> {
@@ -179,6 +179,7 @@ program
   .option("--plain", "the profile's own resume and no cover letter, whatever the profile says")
   .option("--resubmit", "let a job you already applied to be filled and sent again. Never needed in normal use")
   .option("--phase <phase>", "run one phase only: fill (save open questions), or submit (reuse an offline resolution)")
+  .option("--mode <mode>", "manual holds every form, auto sends exact matches, hands_free is the unattended run")
   .option("--json")
   .action(async (given: string[], o: ApplyOptions) => {
     documentsFromOptions(o);
@@ -190,7 +191,7 @@ program
       if (given.length && !entries.length) return;
       const phase = o.phase;
       if (phase && phase !== "fill" && phase !== "submit") throw new Error(`Unknown phase ${phase}. Use fill or submit.`);
-      const { reports, sent } = await pipeline(entries, { submit: !!o.submit && !o.hold, dry: !!o.dry, fresh: !!o.fresh, quiet: !!o.json, phase, waitAtSignIn: given.length > 0 });
+      const { reports, sent } = await pipeline(entries, { submit: !!o.submit && !o.hold, dry: !!o.dry, fresh: !!o.fresh, quiet: !!o.json, phase, mode: o.mode, waitAtSignIn: given.length > 0 });
       if (o.json) console.log(JSON.stringify(reports, null, 2));
       if (!o.dry) {
         // The sheet notes are a writer call: with two local models it would need another GPU swap.
@@ -239,7 +240,7 @@ program
     const sent: string[] = [];
     const run = async (id: string): Promise<Outcome> => {
       const entries = takeJobs([id], { count: 1, dry });
-      const { reports, sent: now } = entries.length ? await pipeline(entries, { submit: !dry, dry, fresh: false, quiet: true }) : { reports: [], sent: [] };
+      const { reports, sent: now } = entries.length ? await pipeline(entries, { submit: !dry, dry, fresh: false, quiet: true, mode: "hands_free" }) : { reports: [], sent: [] };
       sent.push(...now);
       const e = loadQueue().entries.find((x) => x.job.id === id);
       return { status: e?.status ?? "failed", waitingFor: e?.waitingFor ?? null, reason: e?.statusReason ?? null, ready: !!reports[0]?.ready, report: reports[0] ?? null };

@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { DAILY, PATHS } from "../config.js";
+import { DAILY, PACE_PRESETS, PATHS } from "../config.js";
 import type { FillReport } from "../browser/report.js";
 import { sortEntries, type QueueEntry } from "../jobs/queue.js";
 import { withStore, writeAtomic } from "../util/store.js";
@@ -140,6 +140,11 @@ export async function dailyRun(policy: Policy, o: { target?: number; maxAttempts
   const target = Math.min(o.target ?? policy.target, DAILY.maxTarget);
   const maxAttempts = o.maxAttempts ?? DAILY.maxAttempts;
   const deadline = started.getTime() + (o.maxMinutes ?? DAILY.maxMinutes) * 60_000;
+  // A selected local preset governs cadence; leaving it unset keeps the upstream defaults.
+  const pace = policy.pace ? PACE_PRESETS[policy.pace] : null;
+  const perBoard = pace?.perBoardPerDay ?? DAILY.perBoard;
+  const perEmployer = pace?.perEmployerPerDay ?? DAILY.perEmployerPerDay;
+  const recentEmployer = (name: string, days: number) => deps.queue().filter((e) => e.job.company.trim().toLowerCase() === name && !!e.appliedAt && started.getTime() - Date.parse(e.appliedAt) < days * 86_400_000).length;
   const before = countToday(deps.queue(), today);
   const summary: DailySummary = { date: today, startedAt: started.toISOString(), endedAt: "", dry: o.dry, target, sentBefore: before.sent, sent: [], waiting: [], unconfirmed: [], leftForYou: [], paused: [], stoppedBecause: "", jevUsd: 0 };
   const tried = new Set<string>();
@@ -147,7 +152,7 @@ export async function dailyRun(policy: Policy, o: { target?: number; maxAttempts
   const challenged = new Set<string>();
   /** The pause each board is owed before its next submission, drawn when the last one was made. */
   const gap = new Map<string, number>();
-  const drawGap = () => DAILY.gapMs[0] + Math.floor(deps.random() * (DAILY.gapMs[1] - DAILY.gapMs[0]));
+  const drawGap = () => pace ? Math.round(pace.windowMs / pace.perWindow) : DAILY.gapMs[0] + Math.floor(deps.random() * (DAILY.gapMs[1] - DAILY.gapMs[0]));
   const pause = (board: string, why: string) => {
     pauseBoard(board, why, deps.now(), deps.pausesFile);
     summary.paused.push({ board, why });
@@ -179,8 +184,8 @@ export async function dailyRun(policy: Policy, o: { target?: number; maxAttempts
       const p = pauses[b];
       if (tried.has(e.job.id) || policyRefuses(e, policy)) return false;
       if (p && Date.parse(p.until) > deps.now().getTime()) return false;
-      if (sentHere(b) >= DAILY.perBoard) return false;
-      if ((day.employer.get(employerOf(e.job)) ?? 0) >= DAILY.perEmployerPerDay || summary.sent.some((s) => s.company.trim().toLowerCase() === employerOf(e.job))) return false;
+      if (sentHere(b) >= perBoard) return false;
+      if ((day.employer.get(employerOf(e.job)) ?? 0) >= perEmployer || (pace && recentEmployer(employerOf(e.job), pace.perEmployerWindowDays) >= pace.perEmployerPerDay) || summary.sent.some((s) => s.company.trim().toLowerCase() === employerOf(e.job))) return false;
       if ((day.open.get(employerOf(e.job)) ?? 0) >= DAILY.openPerEmployer) return false;
       // A fresh gate each time: it answers for this one job, with today's accounts as they are now.
       return deps.gate()(e.job.url) === null;
@@ -189,7 +194,8 @@ export async function dailyRun(policy: Policy, o: { target?: number; maxAttempts
     if (!suitable.length) return end("no suitable job is left in the queue");
 
     // Two submissions to one board are minutes apart. The best job whose board is free goes now; if none is, the run waits for the first.
-    const freeAt = (e: QueueEntry) => (o.dry ? 0 : (day.last.get(boardOf(e.job)) ?? 0) + (gap.get(boardOf(e.job)) ?? (day.last.has(boardOf(e.job)) ? DAILY.gapMs[0] : 0)));
+    const minGap = pace ? Math.round(pace.windowMs / pace.perWindow) : DAILY.gapMs[0];
+    const freeAt = (e: QueueEntry) => (o.dry ? 0 : (day.last.get(boardOf(e.job)) ?? 0) + (gap.get(boardOf(e.job)) ?? (day.last.has(boardOf(e.job)) ? minGap : 0)));
     const at = deps.now().getTime();
     let next = suitable.find((e) => freeAt(e) <= at);
     if (!next) {

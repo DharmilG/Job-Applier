@@ -18,6 +18,12 @@ export const Policy = z.object({
   levels: z.array(z.enum(["internship", "new_grad", "sde1", "associate", "get", "founding_engineer"])).default([]),
   /** The lowest fit score a job may have. */
   minScore: z.number().min(0).max(1).default(DISCOVER.applyThreshold),
+  /** Execution mode. manual always holds; auto sends exact matches; hands_free is the scheduled daily run. */
+  mode: z.enum(["manual", "auto", "hands_free"]).optional(),
+  /** Local cadence preset. Unset keeps the upstream limits for compatibility. */
+  pace: z.enum(["careful", "steady", "fast"]).optional(),
+  /** Never on by default: a separate opt-in for direct outreach email sending. */
+  outreachSendEnabled: z.boolean().default(false),
   /** Let an exact match be sent without a person at the keyboard. Off by default. */
   autoApprove: z.boolean().default(false),
   /** The weakest band auto-approve may send. */

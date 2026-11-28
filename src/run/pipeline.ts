@@ -25,6 +25,7 @@ import { loadRows, saveRows, takeHomeCell, upsertEntry } from "../log/csv.js";
 import { loadProfile, type Profile } from "../profile/schema.js";
 import { limiter, paced, spacer } from "../util/pace.js";
 import { withGpu } from "../util/gpuSlot.js";
+import { emit } from "./events.js";
 import { outcomeOf } from "./outcome.js";
 import { loadPolicy } from "./policy.js";
 import { documentPolicy, tailorJob } from "../documents/tailor.js";
@@ -34,6 +35,8 @@ export type RunOptions = {
   submit: boolean; dry: boolean; fresh: boolean; quiet: boolean; fillOnly?: boolean;
   /** A phased run stops after the fill, reuses an offline resolution on submit, or sends a ready form. */
   phase?: "fill" | "submit" | undefined;
+  /** manual never sends; auto and hands_free send exact matches without a separate approval click. */
+  mode?: "manual" | "auto" | "hands_free" | undefined;
   /** The person named these jobs and is there: a sign-in only they can do is waited for. */
   waitAtSignIn?: boolean;
 };
@@ -525,6 +528,7 @@ function mayAutoSubmit(jobId: string): boolean {
 /** Records what became of one job, and sends its form when it is ready and sending was asked for. True when the application went through. */
 async function settle(jev: JevClient, r: FillReport, o: RunOptions): Promise<boolean> {
   const outcome = outcomeOf(r, RUN.maxPages);
+  emit({ type: "step", jobId: r.jobId, step: outcome.action === "send" ? "ready" : "held", verified: outcome.action === "send", at: new Date().toISOString() });
   // What this form taught about its site: how many pages it has, and whether it ended ready. A rehearsal teaches the same.
   if (r.state === "filled" && !o.fillOnly) learn(r.url, { pages: r.page, form: { ready: outcome.action === "send" } });
   if (o.dry) {
@@ -532,7 +536,21 @@ async function settle(jev: JevClient, r: FillReport, o: RunOptions): Promise<boo
     return false;
   }
   if (o.fillOnly) return false;
-  if (outcome.action === "send") return o.submit && mayAutoSubmit(r.jobId) ? submitAndRecord(jev, r.jobId, false) : false;
+  if (outcome.action === "send") {
+    // manual always holds a filled form. auto and hands_free send exact matches on their own;
+    // legacy runs still need --submit plus the standing auto-approve policy.
+    const send = async () => {
+      const ok = await submitAndRecord(jev, r.jobId, false);
+      if (ok) emit({ type: "step", jobId: r.jobId, step: "submitted", verified: true, at: new Date().toISOString() });
+      return ok;
+    };
+    if (o.mode === "manual") return false;
+    if (o.mode === "auto" || o.mode === "hands_free") {
+      const band = loadQueue().entries.find((e) => e.job.id === r.jobId)?.matchBand ?? "none";
+      return band === "exact" ? send() : false;
+    }
+    return o.submit && mayAutoSubmit(r.jobId) ? send() : false;
+  }
   const rec = record(r.jobId, outcome.action, outcome.reason, {}, outcome.waitingFor ?? null);
   if (outcome.action === "awaiting_user_action" || outcome.action === "awaiting_email_verification") {
     // A sign-in only the person can finish: the page stays open for them, they are told, and the run moves on.
@@ -581,7 +599,9 @@ export async function pipeline(entries: QueueEntry[], o: RunOptions): Promise<{ 
         prior = null;
       }
     }
+    emit({ type: "step", jobId: e.job.id, step: "opening", at: new Date().toISOString() });
     let first = await withGpu("decision", () => fillOnce(jev, profile, e, o.dry));
+    emit({ type: "step", jobId: e.job.id, step: "readback", verified: first.ready, at: new Date().toISOString() });
     // A resolution written in the resolve phase survives a fresh fill of the same form.
     if (prior?.offlineResolution && prior.resolution) first = saveReport({ ...first, resolution: prior.resolution, offlineResolution: true });
     // Signed in by the person, the form is opened again and filled.

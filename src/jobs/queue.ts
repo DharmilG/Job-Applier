@@ -85,6 +85,8 @@ export const QueueEntry = z.object({
   notes: z.string().nullable(),
   /** Set with awaiting_user_action: what the person has to do. */
   waitingFor: WaitingFor.nullable().default(null),
+  /** Set by the review UI when the person approves a filled form for sending. */
+  approvedAt: z.string().nullable().optional(),
   /** Answers the person gave for this one job, to questions its form asked and the profile could not answer. */
   answers: z.array(z.object({ question: z.string(), answer: z.string() })).default([]),
   /** Every reply that came back by email, as it was read: the kind, when the mailbox received it, and which email it was. Nothing is ever taken out. */
@@ -160,6 +162,7 @@ export function entryFor(job: Job, fit: FitResult | null, preFilterReason: strin
     appliedAt: null,
     notes: null,
     waitingFor: null,
+    approvedAt: null,
     answers: [],
     replies: [],
     response: null,
