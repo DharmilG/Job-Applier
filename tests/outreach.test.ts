@@ -40,7 +40,7 @@ function setup(sendEnabled = false, cap = 10) {
 const lead = (over: Partial<OutreachEntry> = {}): OutreachEntry => ({
   id: "domain:example.invalid", tweetUrl: "https://example.invalid", founderHandle: "example", company: "Example Labs",
   domain: "example.invalid", sourceKind: "manual_domain", email: "founders@example.invalid",
-  contacts: [], people: [], resumeVariant: "default", followUps: [], followUpCount: 0, sendStatus: "none",
+  contacts: [], people: [], atsLinks: [], resumeVariant: "default", followUps: [], followUpCount: 0, sendStatus: "none",
   roleSummary: "Backend engineer", status: "new", discoveredAt: "2026-11-01", updatedAt: "2026-11-01", ...over,
 });
 

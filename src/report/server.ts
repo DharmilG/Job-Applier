@@ -13,12 +13,14 @@ import { DAILY, LIVE, PATHS, PACE_PRESETS, REPORT, ROOT, jevEndpoint, writerBack
 import { loadQueue, mutateQueue, Response as ReplyKind, RUN_OWNED, updateEntry } from "../jobs/queue.js";
 import { loadRows, saveRows, upsertEntry } from "../log/csv.js";
 import { loadDaily, localDay, requestStop, stopRequested } from "../run/daily.js";
-import { settleReview } from "../run/inbox.js";
+import { recordReplies, settleReview } from "../run/inbox.js";
+import { gmailClient } from "../mail/gmail.js";
+import { readInbox } from "../mail/status.js";
 import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
 import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
-import { buildByHand, buildOutreach, buildReport, StatusChange, type OutreachSort } from "./data.js";
-import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile } from "../sources/xSchema.js";
+import { buildByHand, buildCompanies, buildOutreach, buildQueue, buildReport, StatusChange, type OutreachSort } from "./data.js";
+import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile } from "../sources/xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { findContacts } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
@@ -32,11 +34,11 @@ import { defaultStore } from "../accounts/secrets.js";
 import { discover } from "../discover.js";
 import { addJob } from "../jobs/addJob.js";
 import { JevClient } from "../jev/client.js";
-import { TargetFile } from "../sources/companiesTarget.js";
+import { loadTargets, TargetFile } from "../sources/companiesTarget.js";
 import { pipeline, submitAndRecord, takeJobs } from "../run/pipeline.js";
 import { emit, subscribe } from "../run/events.js";
 import { listJobs, startJob } from "../run/jobs.js";
-import { bothLocal } from "../util/gpuSlot.js";
+import { bothLocal, closeRunnerChrome, releaseDecision, releaseWriter } from "../util/gpuSlot.js";
 import { listTargets, Page } from "../browser/cdp.js";
 
 /** Applies one change from the page: the queue entry and the record row both move. A job a live run is working on is refused. */
@@ -140,10 +142,10 @@ const ProfileRequest = z.object({ section: z.enum(["profile", "bank", "voice", "
 const UI_DIST = path.join(ROOT, "ui", "dist");
 
 /** Serves the built React app when present. Static paths are confined to ui/dist. */
-function serveUi(res: ServerResponse, pathname: string, token: string): boolean {
+function serveUi(res: ServerResponse, pathname: string, token: string, dist: string = UI_DIST): boolean {
   const rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
-  const file = path.resolve(UI_DIST, rel);
-  if (!existsSync(UI_DIST) || !file.startsWith(UI_DIST + path.sep)) return false;
+  const file = path.resolve(dist, rel);
+  if (!existsSync(dist) || !file.startsWith(path.resolve(dist) + path.sep)) return false;
   if (!existsSync(file) || !statSync(file).isFile()) return false;
   const body = readFileSync(file);
   if (file.endsWith(".html")) {
@@ -157,7 +159,7 @@ function serveUi(res: ServerResponse, pathname: string, token: string): boolean 
 }
 
 /** Starts the server and returns the address it listens on. */
-export function startReportServer(port: number = REPORT.port): Promise<string> {
+export function startReportServer(port: number = REPORT.port, uiDist: string = UI_DIST, onServer?: (server: ReturnType<typeof createServer>) => void): Promise<string> {
   const token = randomBytes(24).toString("hex");
   const json = (res: ServerResponse, body: unknown, status = 200) => send(res, status, "application/json", JSON.stringify(body));
   const liveClients = new Set<ServerResponse>();
@@ -173,12 +175,12 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
       if (!fromThisPage(req, port)) return send(res, 403, "text/plain", "forbidden");
       if (req.method === "GET") {
         if (url.pathname === "/") {
-          if (serveUi(res, "/", token)) return;
+          if (serveUi(res, "/", token, uiDist)) return;
           return send(res, 200, "text/html; charset=utf-8", reportPage(null, token));
         }
         if (url.pathname.startsWith("/api/")) {
           // API routes continue below; static assets are served only from ui/dist.
-        } else if (serveUi(res, url.pathname, token)) return;
+        } else if (serveUi(res, url.pathname, token, uiDist)) return;
         if (url.pathname === "/api/live/stream") {
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
           res.write(": connected\n\n");
@@ -229,8 +231,18 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
           if (!file || !existsSync(file)) return send(res, 404, "text/plain", "no such resume");
           return send(res, 200, "application/pdf", readFileSync(file));
         }
-        if (url.pathname === "/api/data") return json(res, { ...buildReport(loadRows()), run: currentRun() });
+        const report = () => ({ ...buildReport(loadRows()), run: currentRun() });
+        if (url.pathname === "/api/data" || url.pathname === "/api/report") return json(res, report());
+        if (url.pathname === "/api/companies") return json(res, { boards: buildCompanies(loadRows()), ycSlugs: loadTargets().ycSlugs });
+        if (url.pathname === "/api/watchlist") {
+          let watch = XWatchlistFile.parse({});
+          if (existsSync(PATHS.xWatchlist)) {
+            try { watch = XWatchlistFile.parse(JSON.parse(readFileSync(PATHS.xWatchlist, "utf8"))); } catch { watch = XWatchlistFile.parse({}); }
+          }
+          return json(res, watch);
+        }
         if (url.pathname === "/api/needs") return json(res, buildNeeds(loadQueue().entries));
+        if (url.pathname === "/api/queue") return json(res, buildQueue(loadQueue().entries));
         if (url.pathname === "/api/outreach") {
           const sort = (url.searchParams.get("sort") ?? "score") as OutreachSort;
           const allowed: OutreachSort[] = ["score", "status", "updated", "lastContacted", "followUps"];
@@ -284,7 +296,7 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
             mutateOutreach((list) => {
               const entry = XOutreachFile.parse({ version: 1, entries: [{
                 id, tweetUrl: `https://${scan.domain}`, founderHandle: p.data.company ?? scan.domain, company: p.data.company ?? scan.domain,
-                domain: scan.domain, sourceKind: "manual_domain", contacts: scan.contacts, people: scan.people,
+                domain: scan.domain, sourceKind: "manual_domain", contacts: scan.contacts, people: scan.people, atsLinks: scan.atsLinks,
                 researchBrief: brief, email: p.data.email, roleSummary: p.data.note ?? "", status: "new", discoveredAt: at, updatedAt: at,
               }] }).entries[0]!;
               const i = list.entries.findIndex((e) => e.id === id);
@@ -491,6 +503,28 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         console.log("the daily run was asked to stop after its current application");
         return json(res, { ok: true });
       }
+      if (url.pathname === "/api/gpu/release") {
+        await releaseWriter();
+        await releaseDecision();
+        console.log("the local GPU slot was released from the dashboard");
+        return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/chrome/close") {
+        await closeRunnerChrome();
+        console.log("the runner's Chrome was closed from the dashboard");
+        return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/inbox/check") {
+        const client = gmailClient(defaultStore());
+        if (!client) return json(res, { error: "Gmail is not connected. Connect it with npx jev gmail connect" }, 400);
+        const job = startJob("inbox-check", async () => {
+          const placed = await readInbox(client, new JevClient(), loadQueue().entries, { outreach: loadOutreach().entries });
+          const summary = recordReplies(placed, { outreach: PATHS.outreach, outreachCsv: PATHS.outreachCsv });
+          emit({ type: "job", jobId: job.id, state: "replies checked", at: new Date().toISOString() });
+          return summary;
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
       if (url.pathname === "/api/mail") {
         const p = MailAnswer.safeParse(body);
         if (!p.success) return bad(p.error);
@@ -503,6 +537,9 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
   });
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve(`http://127.0.0.1:${port}`));
+    server.listen(port, "127.0.0.1", () => {
+      onServer?.(server);
+      resolve(`http://127.0.0.1:${port}`);
+    });
   });
 }

@@ -193,7 +193,7 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
         const i = list.entries.findIndex((e) => e.id === id);
         const base: OutreachEntry = {
           id, tweetUrl: id, founderHandle: tweet.authorHandle.replace(/^@/, ""), company: tweet.company,
-          sourceKind: "x", contacts: [], people: [], followUps: [], followUpCount: 0,
+          sourceKind: "x", contacts: [], people: [], atsLinks: [], followUps: [], followUpCount: 0,
           resumeVariant: "default", sendStatus: "none",
           email: route.email, dmMethod: route.dmMethod, roleSummary: tweet.text.slice(0, 500), score,
           status: "new", discoveredAt: at, updatedAt: at,

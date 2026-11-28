@@ -36,6 +36,9 @@ node_modules/
 npm-debug.log*
 .npm/
 
+# built dashboard: generated locally from ui/, never committed
+ui/dist/
+
 # editors and OS
 .DS_Store
 .vscode/

@@ -9,6 +9,9 @@ import { PATHS, REPORT } from "../config.js";
 import { QueueStatus } from "../jobs/queue.js";
 import { parseCsv, statusKeyOf, takehomeRecords, toRecord, type Row } from "../log/csv.js";
 import { XOutreachFile } from "../sources/xSchema.js";
+import { loadTargets } from "../sources/companiesTarget.js";
+import { loadReport } from "../browser/report.js";
+import type { QueueEntry } from "../jobs/queue.js";
 import { safeUrl } from "../util/redact.js";
 
 /** One job as the page shows it. status_key is the status itself; status is the words in the record. */
@@ -18,12 +21,22 @@ export type OutreachView = {
   id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
   email: string; dmMethod: string; contacts: { email: string; roleKind: string; sourceUrl: string }[];
   people: { name: string; title: string; profileUrl: string; platform: string; roleKind: string }[];
+  atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
+  followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
 };
 export type OutreachSort = "score" | "status" | "updated" | "lastContacted" | "followUps";
 export type ByHandView = { id: string; company: string; role: string; link: string; reason: string; source: string; fit: string; status: string };
+export type CompanyView = { company: string; ats: string; slug: string; region: string; openRoles: number; source: "target" | "discovered" };
+export type QueueView = {
+  id: string; company: string; title: string; url: string; ats: string; location: string;
+  status: string; statusReason: string; fit: number | null; matchBand: string; approved: boolean;
+  updatedAt: string; appliedAt: string; answers: { question: string; answer: string }[];
+  fields: { label: string; shown: string; note: string; action: string; required: boolean }[];
+  leftBlank: string[]; missingRequired: string[]; ready: boolean; resumeVariant: string;
+};
 
 export type Report = {
   rows: ReportRow[];
@@ -61,9 +74,11 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       email: e.email ?? "", dmMethod: e.dmMethod ?? "",
       contacts: e.contacts.map((c) => ({ email: c.email, roleKind: c.roleKind, sourceUrl: c.sourceUrl })),
       people: e.people.map((p) => ({ name: p.name, title: p.title ?? "", profileUrl: p.profileUrl, platform: p.platform, roleKind: p.roleKind })),
+      atsLinks: e.atsLinks,
       researchBrief: e.researchBrief ? `${e.researchBrief.companySummary} ${e.researchBrief.productNotes}`.trim().slice(0, 400) : "",
       resumeVariant: e.resumeVariant, draftSubject: e.draft?.subject ?? "", draftBody: e.draft?.body ?? "", draftApproved: e.draft?.approved ?? false,
       sendStatus: e.sendStatus, followUpCount: e.followUpCount, lastContactedAt: e.lastContactedAt ?? "", threadId: e.threadId ?? "",
+      followUps: e.followUps.map((f) => ({ sentAt: f.sentAt, subject: f.subject, deliveryTier: f.deliveryTier, ...(f.messageId ? { messageId: f.messageId } : {}), ...(f.threadId ? { threadId: f.threadId } : {}) })),
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,
       replyKind: e.replyKind ?? "", replySnippet: e.replySnippet ?? "", updatedAt: e.updatedAt,
     }))
@@ -111,6 +126,52 @@ export function buildByHand(rows: Row[], dir = PATHS.imports): ByHandView[] {
     }
   }
   return out.sort((a, b) => (Number(b.fit) || 0) - (Number(a.fit) || 0) || a.company.localeCompare(b.company));
+}
+
+/** The review queue: plain fields plus the last fill's verified values. A missing report is not an error. */
+export function buildQueue(entries: QueueEntry[], report: typeof loadReport = loadReport): QueueView[] {
+  return entries.map((e) => {
+    let fields: QueueView["fields"] = [];
+    let leftBlank: string[] = [];
+    let missingRequired: string[] = [];
+    let ready = false;
+    let resumeVariant = "default";
+    try {
+      const r = report(e.job.id);
+      fields = [...r.earlier, ...r.fields].map((f) => ({ label: f.label, shown: f.shown, note: f.note ?? "", action: f.action, required: f.required }));
+      leftBlank = r.leftBlank.map((f) => f.label);
+      missingRequired = r.missingRequired;
+      ready = r.ready;
+      resumeVariant = r.resumeVariant ?? "default";
+    } catch {
+      /* no fill report yet: the queue entry still has its own facts */
+    }
+    return {
+      id: e.job.id, company: e.job.company, title: e.job.title, url: safeUrl(e.job.url),
+      ats: e.job.ats, location: e.job.locations.join(", "),
+      status: e.status, statusReason: e.statusReason ?? "", fit: e.fit?.score ?? null,
+      matchBand: e.matchBand ?? "none", approved: !!e.approvedAt,
+      updatedAt: e.updatedAt, appliedAt: e.appliedAt ?? "",
+      answers: e.answers.map((a) => ({ question: a.question, answer: a.answer })),
+      fields, leftBlank, missingRequired, ready, resumeVariant,
+    };
+  });
+}
+
+/** The companies directory: seed boards plus employers seen in the record, with their queued roles. */
+export function buildCompanies(rows: Row[], file = PATHS.companiesTarget): CompanyView[] {
+  const out = new Map<string, CompanyView>();
+  for (const b of loadTargets(file).boards) {
+    out.set(b.company.trim().toLowerCase(), { company: b.company, ats: b.ats, slug: b.slug, region: b.region, openRoles: 0, source: "target" });
+  }
+  for (const r of rows) {
+    const key = r.Company.trim().toLowerCase();
+    if (!key || statusKeyOf(r["App. Status"]) !== "queued") continue;
+    const found = out.get(key);
+    if (found) found.openRoles += 1;
+    else out.set(key, { company: r.Company, ats: r.ATS || "other", slug: "", region: r.Location || "", openRoles: 1, source: "discovered" });
+  }
+  return [...out.values()].sort((a, b) => b.openRoles - a.openRoles || a.company.localeCompare(b.company));
 }
 
 export function buildReport(rows: Row[], today = new Date()): Report {

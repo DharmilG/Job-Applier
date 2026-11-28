@@ -1,0 +1,95 @@
+import { useEffect, useState } from "react";
+import { Check, Clipboard, Cpu, HeartPulse, Mail, MonitorSmartphone, ShieldCheck, Twitter } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Label } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { StatusDot } from "@/components/Status";
+import { useDashboard } from "@/lib/dashboard";
+import { useToast } from "@/components/Toasts";
+import { api, errorText, type Automation, type Mode, type Pace } from "@/lib/api";
+
+function Field({ label, value, tone }: { label: string; value: string; tone?: "good" | "slate" | "warn" | "dark" }) {
+  return <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs last:border-0"><span className="text-muted">{label}</span><span className="flex items-center gap-1.5 font-medium">{tone && <StatusDot tone={tone} />}{value}</span></div>;
+}
+
+export default function SettingsPage() {
+  const { status, profile, refresh } = useDashboard();
+  const { notify } = useToast();
+  const [automation, setAutomation] = useState<Automation | null>(null);
+  const policy = profile?.policy ?? {};
+  const writer = status?.writer ?? "unknown";
+  const scheduleCommand = "npx jev schedule install --at 08:30";
+
+  useEffect(() => { void api.get<Automation>("/api/automation").then(setAutomation).catch(() => undefined); }, []);
+
+  const savePolicy = async (patch: Record<string, unknown>) => {
+    try { await api.post("/api/policy", { ...policy, ...patch }); notify("Policy saved", "ok"); await refresh(); }
+    catch (e) { notify(errorText(e), "warn"); }
+  };
+  const act = async (path: string, label: string) => {
+    try { await api.post(path, {}); notify(label, "ok"); await refresh(); }
+    catch (e) { notify(errorText(e), "warn"); }
+  };
+  const copy = (value: string) => void navigator.clipboard.writeText(value).then(() => notify("Copied", "ok")).catch((e) => notify(String(e), "warn"));
+
+  return (
+    <div className="space-y-5">
+      <div><h1 className="page-title">Settings</h1><p className="mt-0.5 text-xs text-muted">Local engine, pacing and connections. No billing here.</p></div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between"><CardTitle className="flex items-center gap-2"><Cpu className="size-4" /> Local engine &amp; GPU slot</CardTitle><span className="text-[10px] text-muted">this machine only</span></CardHeader>
+          <CardContent>
+            <Field label="Decision" value={status?.decisionServer?.reachable ? `Local Kev-4B · ${new URL(status.decisionServer.endpoint).port}` : "OpenRouter free backup"} tone={status?.decisionServer?.reachable ? "good" : "slate"} />
+            <Field label="Writer" value={writer === "human" ? "Human" : writer === "opencode" ? "OpenCode" : writer} tone={writer === "human" ? "dark" : "slate"} />
+            <Field label="GPU slot" value={status?.gpu?.bothLocal ? "Shared, phases swap models" : "Idle"} tone={status?.gpu?.bothLocal ? "warn" : "good"} />
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => void act("/api/gpu/release", "GPU slot released")}>Release GPU Slot</Button>
+              <Button size="sm" onClick={() => void act("/api/chrome/close", "Runner Chrome closed")}>Close Runner Chrome</Button>
+            </div>
+            <div className="mt-4 rounded-md border border-hairline bg-surface p-3">
+              <div className="mb-2 flex items-center gap-2"><HeartPulse className="size-3.5" /><span className="section-label">Doctor</span></div>
+              <div className="space-y-1 text-[11px] text-soft">
+                <div>Decision server {status?.decisionServer?.reachable ? "reachable" : "not reachable"}</div>
+                <div>Writer {writer} · profile {profile?.profile ? "loaded" : "missing"}</div>
+                <div>Queue {profile?.profile ? "ready" : "setup needed"}</div>
+              </div>
+              <code className="mt-2 block font-mono text-[10px] text-muted">npx jev doctor</code>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle>Pacing &amp; policy</CardTitle></CardHeader>
+          <CardContent>
+            <div className="mb-3"><Label>Default mode</Label><Select value={policy.mode ?? "manual"} onValueChange={(v) => void savePolicy({ mode: v as Mode })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="manual">Manual</SelectItem><SelectItem value="auto">Auto</SelectItem><SelectItem value="hands_free">Hands-free</SelectItem></SelectContent></Select></div>
+            <div className="mb-3"><Label>Default pace</Label><Select value={policy.pace ?? "careful"} onValueChange={(v) => void savePolicy({ pace: v as Pace })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="careful">Careful</SelectItem><SelectItem value="steady">Steady</SelectItem><SelectItem value="fast">Fast</SelectItem></SelectContent></Select></div>
+            {(policy.pace ?? status?.pace) === "fast" && <p className="mb-3 rounded border border-hairline bg-surface p-2 text-[11px] text-soft">Boards may ask for emailed codes when many go out quickly.</p>}
+            <Field label="Exact match threshold" value="0.85" />
+            <Field label="Partial match threshold" value="0.55" />
+            <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs"><span className="text-muted">Direct outreach sending (Tier 3)</span><Switch checked={!!policy.outreachSendEnabled} onCheckedChange={(v) => void savePolicy({ outreachSendEnabled: v })} /></div>
+            <div className="flex items-center justify-between gap-2 py-2 text-xs"><Label htmlFor="cap">Daily outreach cap</Label><Input id="cap" type="number" min={1} max={50} className="h-8 w-20" value={policy.outreachDailyCap ?? 10} onChange={(e) => void savePolicy({ outreachDailyCap: Math.max(1, Math.min(50, Number(e.target.value) || 1)) })} /></div>
+            <div className="mt-3 rounded-md border border-hairline bg-surface p-3">
+              <div className="mb-1 flex items-center gap-2"><MonitorSmartphone className="size-3.5" /><span className="section-label">Windows Task Scheduler</span></div>
+              <div className="text-[11px] text-soft">Status: {automation?.schedule?.on ? `on at ${automation.schedule.at}` : "not installed"} · next {automation?.schedule?.next ? new Date(automation.schedule.next).toLocaleString() : "—"}</div>
+              <div className="mt-2 flex items-center gap-2"><code className="flex-1 overflow-x-auto font-mono text-[10px]">{scheduleCommand}</code><Button size="icon" variant="ghost" onClick={() => copy(scheduleCommand)} aria-label="Copy schedule command"><Clipboard className="size-3.5" /></Button></div>
+              <p className="mt-1 text-[10px] text-muted">Read-only here. Nothing is installed until you run that command yourself.</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader><CardTitle>Connections</CardTitle></CardHeader>
+        <CardContent className="grid gap-x-8 sm:grid-cols-2">
+          <div className="flex items-start gap-3 border-b border-hairline py-3"><Mail className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Gmail (read-only)</div><div className="text-[11px] text-muted">Verification and reply checks. <code className="font-mono">npx jev gmail connect</code></div></div><Check className="size-3.5 text-muted" /></div>
+          <div className="flex items-start gap-3 border-b border-hairline py-3"><Mail className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Gmail compose drafts</div><div className="text-[11px] text-muted">Separate token, never merged with read-only. <code className="font-mono">npx jev gmail connect-compose</code></div></div><Check className="size-3.5 text-muted" /></div>
+          <div className="flex items-start gap-3 border-b border-hairline py-3"><Twitter className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">X Browse MCP</div><div className="text-[11px] text-muted">Manual scans through the x-discover skill in OpenCode.</div></div><Check className="size-3.5 text-muted" /></div>
+          <div className="flex items-start gap-3 py-3"><ShieldCheck className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Workday employer accounts</div><div className="text-[11px] text-muted">Only where you set one up. <code className="font-mono">npx jev accounts signin &lt;company&gt;</code></div></div><Check className="size-3.5 text-muted" /></div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

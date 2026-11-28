@@ -93,6 +93,7 @@ export const OutreachEntry = z.object({
   dmMethod: z.string().optional(),
   contacts: z.array(PublicContact).default([]),
   people: z.array(PublicPerson).default([]),
+  atsLinks: z.array(z.string()).default([]),
   researchBrief: ResearchBrief.optional(),
   resumeVariant: z.enum(["default", "go"]).default("default"),
   draft: EmailDraft.optional(),
