@@ -55,7 +55,7 @@ const openLink = (url: string) => openExternal(url);
  * client: its secret goes to the Keychain and the file is no longer needed. The person approves
  * in their own browser. Returns the address of the mailbox that was connected.
  */
-export async function connect(store: SecretStore, opts: { clientFile?: string; file?: string; fetcher?: Fetch; open?: (url: string) => void; say?: (line: string) => void } = {}): Promise<string> {
+export async function connect(store: SecretStore, opts: { clientFile?: string; file?: string; fetcher?: Fetch; open?: (url: string) => void; say?: (line: string) => void; scope?: string; refreshItem?: string; phrase?: string } = {}): Promise<string> {
   const file = opts.file ?? PATHS.gmail;
   const fetcher = opts.fetcher ?? fetch;
   const say = opts.say ?? ((line: string) => console.log(line));
@@ -96,20 +96,20 @@ export async function connect(store: SecretStore, opts: { clientFile?: string; f
         client_id: clientId,
         redirect_uri: redirect,
         response_type: "code",
-        scope: GMAIL.scope,
+        scope: opts.scope ?? GMAIL.scope,
         code_challenge: b64url(createHash("sha256").update(verifier).digest()),
         code_challenge_method: "S256",
         state,
         access_type: "offline",
         prompt: "consent",
       }).toString();
-      say("Your browser is opening Google's consent page. Approve read-only access to Gmail there.");
+      say(opts.phrase ?? "Your browser is opening Google's consent page. Approve read-only access to Gmail there.");
       (opts.open ?? openLink)(ask.href);
     });
     const reply = await token(fetcher, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, client_secret: clientSecret.reveal(), redirect_uri: redirect });
     if (!reply.refresh_token) throw new Error("Google gave no long-lived token. Remove the tool's access at myaccount.google.com/permissions and connect again");
     const access = new Secret(reply.access_token);
-    store.set(GMAIL.refreshTokenItem, new Secret(reply.refresh_token));
+    store.set(opts.refreshItem ?? GMAIL.refreshTokenItem, new Secret(reply.refresh_token));
     const who = await fetcher(`${GMAIL.apiUrl}/profile`, { headers: { authorization: `Bearer ${access.reveal()}` }, signal: AbortSignal.timeout(GMAIL.timeoutMs) });
     if (!who.ok) throw new Error(`Gmail did not answer (${who.status}). Is the Gmail API enabled for your Google Cloud project?`);
     const email = z.object({ emailAddress: z.string().email() }).parse(await who.json()).emailAddress.toLowerCase();
@@ -203,10 +203,10 @@ export function gmailClient(store: SecretStore, opts: { file?: string; fetcher?:
   };
   return {
     async brief(id) {
-      const m = z.object({ id: z.string(), internalDate: z.string(), snippet: z.string().default(""), payload: z.object({ headers: z.array(z.object({ name: z.string(), value: z.string() })).default([]) }) }).parse(await get(`/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`));
+      const m = z.object({ id: z.string(), threadId: z.string().optional(), internalDate: z.string(), snippet: z.string().default(""), payload: z.object({ headers: z.array(z.object({ name: z.string(), value: z.string() })).default([]) }) }).parse(await get(`/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`));
       const header = (name: string) => m.payload.headers.find((h) => h.name.toLowerCase() === name)?.value ?? "";
       const from = header("from");
-      return { id: m.id, from: senderOf(from), fromName: from.replace(/<[^>]*>/g, " ").replace(/"/g, "").trim(), subject: header("subject"), snippet: m.snippet, receivedAt: Number(m.internalDate) };
+      return { id: m.id, threadId: m.threadId, from: senderOf(from), fromName: from.replace(/<[^>]*>/g, " ").replace(/"/g, "").trim(), subject: header("subject"), snippet: m.snippet, receivedAt: Number(m.internalDate) };
     },
     async search(query, max) {
       const list = z.object({ messages: z.array(z.object({ id: z.string() })).optional() }).parse(await get(`/messages?maxResults=${max}&q=${encodeURIComponent(query)}`));
@@ -214,6 +214,54 @@ export function gmailClient(store: SecretStore, opts: { file?: string; fetcher?:
     },
     async get(id) {
       return toMail(await get(`/messages/${encodeURIComponent(id)}?format=full`));
+    },
+  };
+}
+
+/** Connects a second, opt-in Gmail permission for drafts and sends. The readonly token is untouched. */
+export function connectCompose(store: SecretStore, opts: Parameters<typeof connect>[1] = {}): Promise<string> {
+  return connect(store, {
+    ...opts,
+    scope: GMAIL.composeScope,
+    refreshItem: GMAIL.composeRefreshTokenItem,
+    phrase: "Your browser is opening Google's consent page. Approve Gmail draft access there. The tool still never sends without your approval.",
+  });
+}
+
+export type ComposeClient = {
+  createDraft(rawBase64Url: string, threadId?: string): Promise<{ id: string; messageId: string }>;
+  sendMessage(rawBase64Url: string, threadId?: string): Promise<{ id: string; threadId: string }>;
+};
+
+/** A compose-scoped Gmail client. Null when the person has not connected compose access. */
+export function gmailComposeClient(store: SecretStore, opts: { file?: string; fetcher?: Fetch } = {}): ComposeClient | null {
+  const gmail = loadGmail(opts.file ?? PATHS.gmail);
+  const fetcher = opts.fetcher ?? fetch;
+  if (!gmail) return null;
+  let access: { token: Secret; until: number } | null = null;
+  const bearer = async (): Promise<string> => {
+    if (!access || Date.now() > access.until) {
+      const refresh = store.get(GMAIL.composeRefreshTokenItem);
+      const secret = store.get(GMAIL.clientSecretItem);
+      if (!refresh || !secret) throw new Error("Gmail compose is not connected. Connect it: npx jev gmail connect-compose");
+      const reply = await token(fetcher, { grant_type: "refresh_token", refresh_token: refresh.reveal(), client_id: gmail.clientId, client_secret: secret.reveal() });
+      access = { token: new Secret(reply.access_token), until: Date.now() + (reply.expires_in - 60) * 1000 };
+    }
+    return `Bearer ${access.token.reveal()}`;
+  };
+  const post = async (url: string, body: unknown) => {
+    const res = await fetcher(url, { method: "POST", headers: { authorization: await bearer(), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(GMAIL.timeoutMs) });
+    if (!res.ok) throw new Error(`Gmail did not answer (${res.status})`);
+    return z.object({ id: z.string(), threadId: z.string().optional() }).parse(await res.json());
+  };
+  return {
+    async createDraft(rawBase64Url, threadId) {
+      const r = await post(`${GMAIL.apiUrl}/drafts`, { message: { raw: rawBase64Url, ...(threadId ? { threadId } : {}) } });
+      return { id: r.id, messageId: r.threadId ?? r.id };
+    },
+    async sendMessage(rawBase64Url, threadId) {
+      const r = await post(`${GMAIL.apiUrl}/messages/send`, { raw: rawBase64Url, ...(threadId ? { threadId } : {}) });
+      return { id: r.id, threadId: r.threadId ?? r.id };
     },
   };
 }

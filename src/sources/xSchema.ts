@@ -32,13 +32,76 @@ export const XWatchlistFile = z.object({ version: z.literal(1).default(1), accou
 export type XWatchlistFile = z.infer<typeof XWatchlistFile>;
 
 export const OUTREACH_STATUSES = ["new", "emailed", "dmed", "replied", "interview", "ignored"] as const;
+
+export const ROLE_KINDS = ["founder", "hr", "hiring", "engineering", "general"] as const;
+export const PublicContact = z.object({
+  email: z.string().email(),
+  roleKind: z.enum(ROLE_KINDS),
+  name: z.string().optional(),
+  sourceUrl: z.string(),
+  foundAt: z.string(),
+});
+export type PublicContact = z.infer<typeof PublicContact>;
+
+export const PublicPerson = z.object({
+  name: z.string().min(1),
+  title: z.string().optional(),
+  roleKind: z.enum(["founder", "hr", "engineering", "other"]),
+  profileUrl: z.string().url(),
+  platform: z.enum(["linkedin", "github", "x", "website"]),
+  sourceUrl: z.string(),
+});
+export type PublicPerson = z.infer<typeof PublicPerson>;
+
+export const ResearchBrief = z.object({
+  companySummary: z.string().max(2000).default(""),
+  productNotes: z.string().max(2000).default(""),
+  stackHints: z.string().max(1000).default(""),
+  hiringNotes: z.string().max(1000).default(""),
+  sources: z.array(z.string().max(2000)).max(20).default([]),
+  fetchedAt: z.string(),
+});
+export type ResearchBrief = z.infer<typeof ResearchBrief>;
+
+export const DELIVERY_TIERS = ["tier1_manual", "tier2_draft", "tier3_send"] as const;
+export const EmailDraft = z.object({
+  subject: z.string().min(1).max(300),
+  body: z.string().min(1).max(5000),
+  kind: z.enum(["initial", "followup"]),
+  createdAt: z.string(),
+  approved: z.boolean().default(false),
+});
+export type EmailDraft = z.infer<typeof EmailDraft>;
+
+export const FollowUpRecord = z.object({
+  sentAt: z.string(),
+  subject: z.string(),
+  deliveryTier: z.enum(DELIVERY_TIERS),
+  messageId: z.string().optional(),
+  threadId: z.string().optional(),
+});
+export type FollowUpRecord = z.infer<typeof FollowUpRecord>;
+
 export const OutreachEntry = z.object({
   id: z.string().min(1),
   tweetUrl: z.string().min(1),
   founderHandle: z.string().min(1),
   company: z.string().optional(),
+  domain: z.string().optional(),
+  sourceKind: z.enum(["x", "company_seed", "manual_domain"]).default("x"),
   email: z.string().optional(),
   dmMethod: z.string().optional(),
+  contacts: z.array(PublicContact).default([]),
+  people: z.array(PublicPerson).default([]),
+  researchBrief: ResearchBrief.optional(),
+  resumeVariant: z.enum(["default", "go"]).default("default"),
+  draft: EmailDraft.optional(),
+  followUps: z.array(FollowUpRecord).default([]),
+  followUpCount: z.number().int().nonnegative().default(0),
+  lastContactedAt: z.string().optional(),
+  threadId: z.string().optional(),
+  draftId: z.string().optional(),
+  sendStatus: z.enum(["none", "drafted", "sent", "failed"]).default("none"),
   roleSummary: z.string().default(""),
   score: z.number().min(0).max(1).optional(),
   status: z.enum(OUTREACH_STATUSES).default("new"),

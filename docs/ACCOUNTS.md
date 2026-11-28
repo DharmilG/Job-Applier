@@ -263,6 +263,19 @@ says connected, you can delete the downloaded file.
 disconnect` withdraws it at Google and removes the tokens from your
 Keychain.
 
+For founder outreach the tool can use a **second, separate** Gmail permission
+for drafts and sends. It is never merged with the read-only permission above:
+
+```bash
+npx jev gmail connect-compose --client ~/Downloads/client_secret_XXXX.json
+```
+
+The compose token lives under its own item in the system secret store. You
+still send every message yourself from Gmail: Tier 1 needs no Google access at
+all, Tier 2 creates a draft with the resume attached, and Tier 3 direct sending
+is off unless you set `outreachSendEnabled: true` in `data/policy.json` and
+approve each email.
+
 ### Which email the tool will use
 
 All of these must be true, or the tool stops and leaves the link to you:

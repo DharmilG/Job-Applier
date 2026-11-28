@@ -17,13 +17,18 @@ import { settleReview } from "../run/inbox.js";
 import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
 import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
-import { buildByHand, buildOutreach, buildReport, StatusChange } from "./data.js";
-import { OUTREACH_STATUSES } from "../sources/xSchema.js";
-import { mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
+import { buildByHand, buildOutreach, buildReport, StatusChange, type OutreachSort } from "./data.js";
+import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile } from "../sources/xSchema.js";
+import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
+import { findContacts } from "../outreach/findContacts.js";
+import { researchCompany } from "../outreach/research.js";
+import { checkDraft, draftEmail } from "../outreach/draftEmail.js";
+import { deliver } from "../outreach/delivery.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
 import { reportPage } from "./page.js";
 import { loadProfile, ProfileSchema } from "../profile/schema.js";
+import { defaultStore } from "../accounts/secrets.js";
 import { discover } from "../discover.js";
 import { addJob } from "../jobs/addJob.js";
 import { JevClient } from "../jev/client.js";
@@ -120,6 +125,10 @@ const Show = z.object({ id: z.string().min(1).max(64) });
 const Schedule = z.object({ on: z.boolean(), at: z.string().max(5).optional() });
 const MailAnswer = z.object({ id: z.string().min(1).max(128), jobId: z.string().max(64).optional(), kind: ReplyKind.optional() });
 const OutreachChange = z.object({ id: z.string().min(1).max(512), status: z.enum(OUTREACH_STATUSES) });
+const OutreachAdd = z.object({ input: z.string().min(1).max(4000), company: z.string().max(120).optional(), email: z.string().email().optional(), note: z.string().max(500).optional() });
+const OutreachId = z.object({ id: z.string().min(1).max(512), roleUrl: z.string().url().max(2000).optional() });
+const OutreachDraftRequest = z.object({ id: z.string().min(1).max(512), kind: z.enum(["initial", "followup"]), subject: z.string().min(1).max(300).optional(), body: z.string().min(1).max(5000).optional(), approved: z.boolean().optional() });
+const OutreachDeliver = z.object({ id: z.string().min(1).max(512), tier: z.enum(DELIVERY_TIERS), to: z.string().email().optional(), subject: z.string().min(1).max(300).optional(), body: z.string().min(1).max(5000).optional(), markSent: z.boolean().optional(), inReplyTo: z.string().max(300).optional(), references: z.string().max(300).optional() });
 const DiscoverRequest = z.object({ source: z.enum(["all", "greenhouse", "lever", "ashby", "yc", "indiaLists", "remoteApis", "jobswithpay"]).default("all"), company: z.string().min(1).max(120).optional(), limit: z.number().int().min(1).max(200).optional() });
 const CompanyRequest = z.object({ action: z.enum(["add", "toggle"]), ats: z.enum(["greenhouse", "lever", "ashby"]).optional(), slug: z.string().min(1).max(120), company: z.string().min(1).max(120).optional(), region: z.string().max(120).optional() });
 const AddJobRequest = z.object({ url: z.string().url().max(2000) });
@@ -222,7 +231,11 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         }
         if (url.pathname === "/api/data") return json(res, { ...buildReport(loadRows()), run: currentRun() });
         if (url.pathname === "/api/needs") return json(res, buildNeeds(loadQueue().entries));
-        if (url.pathname === "/api/outreach") return json(res, buildOutreach());
+        if (url.pathname === "/api/outreach") {
+          const sort = (url.searchParams.get("sort") ?? "score") as OutreachSort;
+          const allowed: OutreachSort[] = ["score", "status", "updated", "lastContacted", "followUps"];
+          return json(res, buildOutreach(PATHS.outreach, allowed.includes(sort) ? sort : "score", url.searchParams.get("status") ?? ""));
+        }
         if (url.pathname === "/api/hand") return json(res, buildByHand(loadRows()));
         if (url.pathname === "/api/automation") return json(res, automation());
         return send(res, 404, "text/plain", "not found");
@@ -258,6 +271,100 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         const saved = saveAnswers(p.data.id, p.data.answers.map((a) => ({ ...a, remember: false })));
         console.log(`${saved.company} | ${saved.title} → answer queued (${live.failed[0] ?? "form not open"})`);
         return json(res, { ok: true, via: "queue" });
+      }
+      if (url.pathname === "/api/outreach/add") {
+        const p = OutreachAdd.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("outreach-add", async () => {
+          const scans = await findContacts(p.data.input);
+          const at = new Date().toISOString();
+          for (const scan of scans) {
+            const brief = await researchCompany(scan.domain);
+            const id = `domain:${scan.domain}`;
+            mutateOutreach((list) => {
+              const entry = XOutreachFile.parse({ version: 1, entries: [{
+                id, tweetUrl: `https://${scan.domain}`, founderHandle: p.data.company ?? scan.domain, company: p.data.company ?? scan.domain,
+                domain: scan.domain, sourceKind: "manual_domain", contacts: scan.contacts, people: scan.people,
+                researchBrief: brief, email: p.data.email, roleSummary: p.data.note ?? "", status: "new", discoveredAt: at, updatedAt: at,
+              }] }).entries[0]!;
+              const i = list.entries.findIndex((e) => e.id === id);
+              if (i >= 0) list.entries[i] = { ...entry, status: list.entries[i]?.status ?? "new" };
+              else list.entries.push(entry);
+              return list.entries;
+            });
+          }
+          saveOutreachCsv(loadOutreach().entries);
+          return scans.map((s) => s.domain);
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/find") {
+        const p = OutreachId.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const job = startJob("outreach-find", async () => {
+          const scans = await findContacts(lead.domain ?? lead.company ?? "");
+          const scan = scans[0];
+          if (scan) mutateOutreach((list) => {
+            const e = list.entries.find((x) => x.id === p.data.id);
+            if (e) { e.contacts = scan.contacts; e.people = scan.people; e.updatedAt = new Date().toISOString(); }
+            return list.entries;
+          });
+          saveOutreachCsv(loadOutreach().entries);
+          return scan?.domain ?? "";
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/research") {
+        const p = OutreachId.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const job = startJob("outreach-research", async () => {
+          const brief = await researchCompany(lead.domain ?? lead.company ?? "", p.data.roleUrl);
+          mutateOutreach((list) => {
+            const e = list.entries.find((x) => x.id === p.data.id);
+            if (e) { e.researchBrief = brief; e.updatedAt = new Date().toISOString(); }
+            return list.entries;
+          });
+          saveOutreachCsv(loadOutreach().entries);
+          return brief;
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/draft") {
+        const p = OutreachDraftRequest.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const profile = loadProfile();
+        let subject = p.data.subject ?? "";
+        let draftBody = p.data.body ?? "";
+        let resumeVariant = lead.resumeVariant;
+        if (!subject || !draftBody) {
+          const draft = await draftEmail({ kind: p.data.kind, company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
+          subject = draft.subject;
+          draftBody = draft.body;
+          resumeVariant = draft.resumeVariant;
+        }
+        checkDraft({ subject, body: draftBody }, profile, p.data.kind);
+        mutateOutreach((list) => {
+          const e = list.entries.find((x) => x.id === p.data.id);
+          if (e) {
+            e.draft = { subject, body: draftBody, kind: p.data.kind, createdAt: new Date().toISOString(), approved: p.data.approved ?? false };
+            e.resumeVariant = resumeVariant; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString();
+          }
+          return list.entries;
+        });
+        saveOutreachCsv(loadOutreach().entries);
+        return json(res, { ok: true, subject, body: draftBody, resumeVariant });
+      }
+      if (url.pathname === "/api/outreach/deliver") {
+        const p = OutreachDeliver.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const result = await deliver({ id: p.data.id, tier: p.data.tier, to: p.data.to ?? "", subject: p.data.subject ?? "", body: p.data.body ?? "", markSent: p.data.markSent, inReplyTo: p.data.inReplyTo, references: p.data.references }, {}, { store: defaultStore() });
+        return json(res, { ok: true, ...result });
       }
       if (url.pathname === "/api/outreach") {
         const p = OutreachChange.safeParse(body);

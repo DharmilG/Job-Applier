@@ -1,0 +1,103 @@
+/** Three delivery tiers for founder outreach. Nothing is sent without the person's action. */
+import { existsSync, readFileSync } from "node:fs";
+import { OUTREACH } from "../config.js";
+import { localDay } from "../run/daily.js";
+import { loadPolicy } from "../run/policy.js";
+import { loadProfile } from "../profile/schema.js";
+import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
+import { buildMime } from "./mime.js";
+import { gmailComposeClient, type ComposeClient } from "../mail/gmail.js";
+import { defaultStore, type SecretStore } from "../accounts/secrets.js";
+
+export type DeliveryTier = "tier1_manual" | "tier2_draft" | "tier3_send";
+export type DeliveryInput = { id: string; tier: DeliveryTier; to: string; subject: string; body: string; markSent?: boolean | undefined; inReplyTo?: string | undefined; references?: string | undefined };
+export type DeliveryResult = { tier: DeliveryTier; composeUrl?: string; messageId?: string; threadId?: string; attachments: string[] };
+
+type DeliveryDeps = { store?: SecretStore; compose?: ComposeClient | null; now?: () => Date };
+
+function attachmentPath(variant: "default" | "go"): { path: string; filename: string } {
+  const profile = loadProfile();
+  if (variant === "go" && profile.resumeVariants?.go?.enabled) return { path: profile.resumeVariants.go.path, filename: profile.resumeVariants.go.filename };
+  return { path: profile.resume.path, filename: profile.resume.filename };
+}
+
+function record(id: string, apply: (entry: NonNullable<ReturnType<typeof loadOutreach>["entries"][number]>) => void, files: { outreach?: string; csv?: string } = {}): void {
+  const entries = mutateOutreach((list) => {
+    const entry = list.entries.find((e) => e.id === id);
+    if (entry) apply(entry);
+    return list.entries;
+  }, files.outreach);
+  saveOutreachCsv(entries, files.csv);
+}
+
+/** Tier 1 builds a Gmail compose link. The message is sent by the person in their own browser. */
+export function composeLink(to: string, subject: string, body: string): string {
+  const q = new URLSearchParams({ view: "cm", to, su: subject, body });
+  return `${OUTREACH.composeLink}&${q.toString()}`;
+}
+
+export async function deliver(input: DeliveryInput, files: { outreach?: string; csv?: string; policy?: string } = {}, deps: DeliveryDeps = {}): Promise<DeliveryResult> {
+  const now = deps.now ?? (() => new Date());
+  const list = loadOutreach(files.outreach);
+  const lead = list.entries.find((e) => e.id === input.id);
+  if (!lead) throw new Error(`No outreach lead ${input.id}`);
+  const recipient = input.to || lead.email || lead.contacts.find((c) => c.roleKind !== "general")?.email || "";
+  if (!recipient) throw new Error("no public email for this lead; add one first");
+  const attach = attachmentPath(lead.resumeVariant);
+  const attachments = existsSync(attach.path) ? [attach.filename] : [];
+  const data = attachments.length ? readFileSync(attach.path) : undefined;
+
+  if (input.tier === "tier1_manual") {
+    if (input.markSent) {
+      const at = now().toISOString();
+      record(input.id, (e) => {
+        e.status = "emailed";
+        e.sendStatus = "sent";
+        e.lastContactedAt = at;
+        e.updatedAt = at;
+        e.followUpCount += 1;
+        e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier1_manual" });
+      }, files);
+    }
+    return { tier: input.tier, composeUrl: composeLink(recipient, input.subject, input.body), attachments };
+  }
+
+  const policy = loadPolicy(files.policy);
+  if (input.tier === "tier3_send") {
+    if (!policy?.outreachSendEnabled) throw new Error("direct outreach sending is off. Set outreachSendEnabled in data/policy.json to opt in.");
+    if (!lead.draft?.approved) throw new Error("approve this email before sending it");
+    const today = localDay(now());
+    const sentToday = lead.followUps.filter((f) => f.sentAt.slice(0, 10) === today && f.deliveryTier === "tier3_send").length;
+    if (sentToday >= (policy.outreachDailyCap ?? OUTREACH.dailyCap)) throw new Error("today's outreach send cap is reached");
+  }
+
+  const client = deps.compose !== undefined ? deps.compose : gmailComposeClient(deps.store ?? defaultStore());
+  if (!client) throw new Error("Gmail compose is not connected. Connect it: npx jev gmail connect-compose");
+  const mime = buildMime({
+    to: recipient, subject: input.subject, body: input.body,
+    ...(data ? { attachment: { filename: attach.filename, data, contentType: "application/pdf" } } : {}),
+    ...(input.inReplyTo ? { inReplyTo: input.inReplyTo, references: input.references ?? input.inReplyTo } : {}),
+  });
+  const at = now().toISOString();
+  if (input.tier === "tier2_draft") {
+    const draft = await client.createDraft(mime.rawBase64Url, lead.threadId);
+    record(input.id, (e) => {
+      e.draftId = draft.id;
+      e.threadId = draft.messageId || e.threadId;
+      e.sendStatus = "drafted";
+      e.updatedAt = at;
+    }, files);
+    return { tier: input.tier, messageId: draft.messageId, threadId: draft.messageId, attachments };
+  }
+  const sent = await client.sendMessage(mime.rawBase64Url, lead.threadId);
+  record(input.id, (e) => {
+    e.status = "emailed";
+    e.sendStatus = "sent";
+    e.lastContactedAt = at;
+    e.updatedAt = at;
+    e.threadId = sent.threadId || e.threadId;
+    e.followUpCount += 1;
+    e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier3_send", messageId: sent.id, threadId: sent.threadId });
+  }, files);
+  return { tier: input.tier, messageId: sent.id, threadId: sent.threadId, attachments };
+}

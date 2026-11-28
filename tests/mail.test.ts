@@ -281,6 +281,7 @@ describe("founder reply matching", () => {
   const entry = (over: Partial<OutreachEntry> = {}): OutreachEntry => ({
     id: "t1", tweetUrl: "https://x.com/a/status/1", founderHandle: "alice", company: "Example Labs",
     email: "alice@examplelabs.invalid", roleSummary: "Backend intern", status: "emailed",
+    sourceKind: "x", contacts: [], people: [], resumeVariant: "default", followUps: [], followUpCount: 0, sendStatus: "sent",
     discoveredAt: "2026-11-01", updatedAt: "2026-11-01", ...over,
   });
   const mailBrief = (from: string, fromName = "Alice", subject = "About the role") => ({

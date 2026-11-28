@@ -17,7 +17,7 @@ import type { OutreachEntry } from "../sources/xSchema.js";
 import { withStore, writeAtomic } from "../util/store.js";
 
 /** The few facts of an email this needs: who sent it, its subject, Gmail's own short preview, and when. */
-export type MailBrief = { id: string; from: string; fromName: string; subject: string; snippet: string; receivedAt: number };
+export type MailBrief = { id: string; from: string; fromName: string; subject: string; snippet: string; receivedAt: number; threadId?: string | undefined };
 
 export interface BriefClient {
   search(query: string, max: number): Promise<string[]>;
@@ -77,6 +77,11 @@ const addressOf = (from: string) => /<([^>]+)>/.exec(from)?.[1]?.trim().toLowerC
 export function candidatesForOutreach(mail: MailBrief, entries: OutreachEntry[]): OutreachEntry[] {
   const sender = addressOf(mail.from);
   const domain = sender.split("@")[1] ?? "";
+  // A draft or send recorded a thread id: that is the strongest match and needs no name guessing.
+  if (mail.threadId) {
+    const byThread = entries.filter((e) => e.threadId === mail.threadId);
+    if (byThread.length) return byThread;
+  }
   const said = ` ${norm(`${mail.fromName} ${mail.subject} ${mail.snippet}`)} `;
   return entries.filter((e) => {
     if (e.email && e.email.trim().toLowerCase() === sender) return true;

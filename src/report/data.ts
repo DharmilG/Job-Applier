@@ -15,9 +15,14 @@ import { safeUrl } from "../util/redact.js";
 export type ReportRow = ReturnType<typeof toRecord> & { takehome_link: string; status_key: string };
 
 export type OutreachView = {
-  id: string; tweetUrl: string; founderHandle: string; company: string; email: string; dmMethod: string;
+  id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
+  email: string; dmMethod: string; contacts: { email: string; roleKind: string; sourceUrl: string }[];
+  people: { name: string; title: string; profileUrl: string; platform: string; roleKind: string }[];
+  researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
+  sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
 };
+export type OutreachSort = "score" | "status" | "updated" | "lastContacted" | "followUps";
 export type ByHandView = { id: string; company: string; role: string; link: string; reason: string; source: string; fit: string; status: string };
 
 export type Report = {
@@ -32,7 +37,7 @@ export type Report = {
 };
 
 /** Outreach entries are sorted by score, then by most recent update. URLs are sanitized for the page. */
-export function buildOutreach(file = PATHS.outreach): OutreachView[] {
+export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score", status = ""): OutreachView[] {
   let entries: XOutreachFile = XOutreachFile.parse({});
   if (existsSync(file)) {
     try {
@@ -41,14 +46,33 @@ export function buildOutreach(file = PATHS.outreach): OutreachView[] {
       entries = XOutreachFile.parse({});
     }
   }
+  const key = (e: OutreachView): string | number => {
+    if (sort === "status") return e.status;
+    if (sort === "updated") return e.updatedAt;
+    if (sort === "lastContacted") return e.lastContactedAt || "";
+    if (sort === "followUps") return e.followUpCount;
+    return e.score;
+  };
   return entries.entries
+    .filter((e) => !status || e.status === status)
     .map((e) => ({
       id: e.id, tweetUrl: safeUrl(e.tweetUrl), founderHandle: e.founderHandle.replace(/^@/, ""),
-      company: e.company ?? "", email: e.email ?? "", dmMethod: e.dmMethod ?? "",
+      company: e.company ?? "", domain: e.domain ?? "", sourceKind: e.sourceKind,
+      email: e.email ?? "", dmMethod: e.dmMethod ?? "",
+      contacts: e.contacts.map((c) => ({ email: c.email, roleKind: c.roleKind, sourceUrl: c.sourceUrl })),
+      people: e.people.map((p) => ({ name: p.name, title: p.title ?? "", profileUrl: p.profileUrl, platform: p.platform, roleKind: p.roleKind })),
+      researchBrief: e.researchBrief ? `${e.researchBrief.companySummary} ${e.researchBrief.productNotes}`.trim().slice(0, 400) : "",
+      resumeVariant: e.resumeVariant, draftSubject: e.draft?.subject ?? "", draftBody: e.draft?.body ?? "", draftApproved: e.draft?.approved ?? false,
+      sendStatus: e.sendStatus, followUpCount: e.followUpCount, lastContactedAt: e.lastContactedAt ?? "", threadId: e.threadId ?? "",
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,
       replyKind: e.replyKind ?? "", replySnippet: e.replySnippet ?? "", updatedAt: e.updatedAt,
     }))
-    .sort((a, b) => (b.score - a.score) || b.updatedAt.localeCompare(a.updatedAt));
+    .sort((a, b) => {
+      const av = key(a);
+      const bv = key(b);
+      if (typeof av === "number" && typeof bv === "number") return bv - av;
+      return String(bv).localeCompare(String(av));
+    });
 }
 
 const PortalRow = z.object({

@@ -34,10 +34,13 @@ import { goto } from "./browser/session.js";
 import { defaultStore, itemFor, storeKind } from "./accounts/secrets.js";
 import { openExternal, storeWords } from "./util/platform.js";
 import { askPassword } from "./accounts/ask.js";
-import { connect as connectGmail, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
+import { connect as connectGmail, connectCompose, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
-import { discoverX, loadOutreach } from "./sources/xDiscover.js";
+import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
+import { findContacts } from "./outreach/findContacts.js";
+import { draftEmail } from "./outreach/draftEmail.js";
+import { XOutreachFile } from "./sources/xSchema.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
 import { loadKnowledge, shareKnowledge } from "./knowledge/sites.js";
@@ -660,6 +663,49 @@ program
   });
 
 program
+  .command("outreach <action> [args...]")
+  .description("Public founder/HR discovery and cold email drafting. add <domains...> | draft <lead id> [--followup]")
+  .option("--followup", "with draft: write a short follow-up instead of the first email")
+  .action(async (action: string, args: string[], o: { followup?: boolean }) => {
+    if (action === "add") {
+      if (!args.length) return console.log("Give one domain or a list: npx jev outreach add sarvam.ai composio.dev");
+      const scans = await findContacts(args.join(","));
+      const at = new Date().toISOString();
+      mutateOutreach((list) => {
+        for (const scan of scans) {
+          const id = `domain:${scan.domain}`;
+          const entry = XOutreachFile.parse({ version: 1, entries: [{
+            id, tweetUrl: `https://${scan.domain}`, founderHandle: scan.domain, company: scan.domain,
+            domain: scan.domain, sourceKind: "manual_domain", contacts: scan.contacts, people: scan.people,
+            status: "new", discoveredAt: at, updatedAt: at,
+          }] }).entries[0]!;
+          const i = list.entries.findIndex((e) => e.id === id);
+          if (i >= 0) list.entries[i] = entry;
+          else list.entries.push(entry);
+        }
+        return list.entries;
+      });
+      saveOutreachCsv(loadOutreach().entries);
+      return console.log(`Scanned ${scans.length} domain(s): ${scans.map((s) => `${s.domain} (${s.contacts.length} email(s), ${s.people.length} profile(s))`).join(", ")}`);
+    }
+    if (action === "draft") {
+      const id = args[0] ?? "";
+      const lead = loadOutreach().entries.find((e) => e.id === id || e.id.startsWith(id));
+      if (!lead) return console.log(`No outreach lead ${id}`);
+      const profile = loadProfile();
+      const draft = await draftEmail({ kind: o.followup ? "followup" : "initial", company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
+      mutateOutreach((list) => {
+        const e = list.entries.find((x) => x.id === lead.id);
+        if (e) { e.draft = { ...draft, kind: o.followup ? "followup" : "initial", createdAt: new Date().toISOString(), approved: false }; e.resumeVariant = draft.resumeVariant; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString(); }
+        return list.entries;
+      });
+      saveOutreachCsv(loadOutreach().entries);
+      return console.log(`Subject: ${draft.subject}\n\n${draft.body}\n\nResume: ${draft.resumeVariant}. Save your edits in /report before sending.`);
+    }
+    console.log("The actions are: add <domains...>, draft <lead id> [--followup]");
+  });
+
+program
   .command("gmail <action>")
   .description("Let the tool read the email a job board sends to prove your address when an account is made. connect | status | disconnect. Read-only access, kept in your system's secret store")
   .option("--client <file>", "with connect: the OAuth client file Google Cloud gave you (a Desktop app client)")
@@ -668,15 +714,18 @@ program
     if (action === "connect") {
       const email = await connectGmail(store, o.client ? { clientFile: o.client } : {});
       console.log(`Connected ${email}, read-only. The tool reads one kind of message: the verification email a job board sends when one of your accounts is made or used.\nYou can delete the client file now. To withdraw access: npx jev gmail disconnect`);
+    } else if (action === "connect-compose") {
+      const email = await connectCompose(store, o.client ? { clientFile: o.client } : {});
+      console.log(`Connected ${email} for Gmail drafts and sends. The read-only token is untouched. You still send every message yourself from Gmail.`);
     } else if (action === "status") {
       const g = loadGmail();
       if (!g) return console.log("Gmail is not connected. To connect it: npx jev gmail connect --client <file>. docs/ACCOUNTS.md has the steps.");
-      console.log(`Connected: ${g.email}, read-only, since ${g.connectedAt.slice(0, 10)}. Token: ${store.get(GMAIL.refreshTokenItem) ? `in ${storeWords()}` : "missing. Connect again: npx jev gmail connect"}`);
+      console.log(`Connected: ${g.email}, read-only, since ${g.connectedAt.slice(0, 10)}. Read token: ${store.get(GMAIL.refreshTokenItem) ? `in ${storeWords()}` : "missing. Connect again: npx jev gmail connect"}. Compose token: ${store.get(GMAIL.composeRefreshTokenItem) ? `in ${storeWords()}` : "not connected"}.`);
     } else if (action === "disconnect") {
       await disconnectGmail(store);
       console.log("Gmail is disconnected: access was withdrawn at Google and the tokens are gone from your secret store.");
     } else {
-      console.log("The actions are: connect, status, disconnect");
+      console.log("The actions are: connect, connect-compose, status, disconnect");
     }
   });
 

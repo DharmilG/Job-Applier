@@ -598,6 +598,9 @@ export const ACCOUNTS = {
 /** Reading the person's Gmail, with their consent, for the email a board sends to prove an inbox is theirs (`src/mail/`). */
 export const GMAIL = {
   scope: "https://www.googleapis.com/auth/gmail.readonly",
+  /** A separate, opt-in scope for drafts and sending. Never merged with the readonly token. */
+  composeScope: "https://www.googleapis.com/auth/gmail.compose",
+  composeRefreshTokenItem: "gmail-compose-refresh-token",
   authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
   tokenUrl: "https://oauth2.googleapis.com/token",
   revokeUrl: "https://oauth2.googleapis.com/revoke",
@@ -615,6 +618,19 @@ export const GMAIL = {
   /** Messages looked at per poll. More than one fresh match is ambiguous and is refused. */
   maxResults: 5,
   timeoutMs: 20_000,
+} as const;
+
+/** Public outreach research, drafting and delivery. Sending is off unless the person opts in. */
+export const OUTREACH = {
+  maxDomainsPerRun: 25,
+  pages: ["/", "/about", "/team", "/people", "/careers", "/jobs", "/contact"],
+  pageCacheMs: 6 * 60 * 60_000,
+  briefChars: 4000,
+  initialMaxWords: 160,
+  followupMaxWords: 90,
+  dailyCap: 10,
+  gapMs: 60_000,
+  composeLink: "https://mail.google.com/mail/?view=cm",
 } as const;
 
 /** Help for the person when a form waits on them (`src/run/assist.ts`). */

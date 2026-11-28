@@ -265,6 +265,7 @@ describe("founder outreach replies", () => {
     const entry: OutreachEntry = {
       id: "t1", tweetUrl: "https://x.com/alice/status/1", founderHandle: "alice", company: "Example Labs",
       email: "alice@examplelabs.invalid", roleSummary: "Backend intern", status: "emailed",
+      sourceKind: "x", contacts: [], people: [], resumeVariant: "default", followUps: [], followUpCount: 0, sendStatus: "sent",
       discoveredAt: "2026-11-01", updatedAt: "2026-11-01",
     };
     try {

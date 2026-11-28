@@ -24,6 +24,8 @@ export const Policy = z.object({
   pace: z.enum(["careful", "steady", "fast"]).optional(),
   /** Never on by default: a separate opt-in for direct outreach email sending. */
   outreachSendEnabled: z.boolean().default(false),
+  /** Hard cap for Tier 3 sends per local day. */
+  outreachDailyCap: z.number().int().min(1).max(50).default(10),
   /** Let an exact match be sent without a person at the keyboard. Off by default. */
   autoApprove: z.boolean().default(false),
   /** The weakest band auto-approve may send. */

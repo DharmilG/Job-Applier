@@ -36,6 +36,18 @@ LinkedIn, Internshala, Wellfound and Instahyre are **not** scraped: export a
 CSV into `data/imports/` and let the tool score it instead. Link shorteners
 `go.vansh.nyc` and `t.co` are followed by redirect only.
 
+## Founder outreach research
+
+From a company domain or a pasted list, `npx jev outreach add sarvam.ai
+composio.dev` reads only public pages (home, about, team, people, careers,
+jobs, contact) through the cached HTTP helper. It saves public hiring/founder
+emails, public team profile links and a short research brief in the git-ignored
+`data/outreach.json`, never in git. `npx jev outreach draft <lead id>
+[--followup]` writes a cold email from the profile and the brief, checks every
+claim against the profile, and refuses machine-written phrases. The dashboard
+lets you copy the email, open a Gmail compose link, create a Gmail draft with
+your resume attached, or send directly only after an explicit opt-in.
+
 ## Assisted X discovery
 
 `/x-discover` is manual only. The agent drives your own logged-in Chrome with
