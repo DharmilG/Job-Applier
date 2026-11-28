@@ -260,6 +260,32 @@ hand. Set `JEV_WRITER_CONCURRENCY=1` in `.env` for this setup.
 When the writer is remote (`opencode`, `codex`, `claude-code`, `api`) or
 `human`, no swap happens: the local decision model stays loaded.
 
+### Writing from an interactive harness
+
+A headless writer can hit a free-model limit while your interactive CLI still
+works. Any coding harness you already have open can write instead: read
+`data/writer-inbox.json`, draft one answer per open question, save a small JSON
+file and import it:
+
+```json
+{
+  "version": 1,
+  "entries": [
+    { "jobId": "<id>", "answers": [{ "question": "<field label>", "value": "<your answer>", "reusable": false }] }
+  ]
+}
+```
+
+```powershell
+npx jev resolve --import answers.json
+```
+
+Use `--import -` to read the same JSON from standard input. The import runs the
+same `claimProblems()` truth gate as a headless writer: approved answers go to
+`data/memory.json` and leave the inbox; an answer that names a number, tool or
+company your profile does not hold is refused, the form stays `needs_review`,
+and the reason says which claim failed.
+
 Two things to know before you switch:
 
 - The rules the writer follows were written and measured with Claude. Another

@@ -53,6 +53,7 @@ import { startReportServer } from "./report/server.js";
 import { endIfAbandoned, noteApplied, pipeline, reconcile, recordApplied, resolvePage, resume, submitAndRecord, sweep, takeJobs } from "./run/pipeline.js";
 import { resolveOffline } from "./browser/formRunner.js";
 import { loadWriterInbox } from "./answers/writerInbox.js";
+import { applyImport, importExists, readImport } from "./answers/importAnswers.js";
 import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releaseDecision, releaseWriter, withGpu } from "./util/gpuSlot.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
@@ -358,8 +359,15 @@ program
   .description("Answer what is still open on filled forms: from the answer memory, or by the writer. The answers are written in and read back")
   .option("--fresh", "ignore the answer memory and ask the writer again")
   .option("--pending", "resolve the open questions saved by apply --phase fill, with no browser")
-  .action(async (ids: string[], o: { fresh?: boolean; pending?: boolean }) => {
+  .option("--import <file>", "read drafted answers from a JSON file, or - for stdin, and apply the same truth gate")
+  .action(async (ids: string[], o: { fresh?: boolean; pending?: boolean; import?: string }) => {
     const profile = loadProfile();
+    if (o.import) {
+      if (!importExists(o.import)) throw new Error(`No import file at ${o.import}`);
+      const results = applyImport(profile, readImport(o.import));
+      for (const r of results) console.log(`${r.jobId}  ${r.company}: ${r.verdict}${r.bad.length ? ` (${r.bad.join(", ")})` : ""}`);
+      return;
+    }
     if (o.pending) {
       const pending = loadWriterInbox().entries;
       if (!pending.length) return console.log("No open questions are waiting. Run apply --phase fill first.");
