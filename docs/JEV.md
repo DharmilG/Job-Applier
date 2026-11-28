@@ -204,3 +204,52 @@ State: `{ url, text }` with the page's visible text capped at 8,000 characters.
 - Reading screenshots. Pages are serialized to text or to a field list first.
 - Final authority on truth. Work authorization and GPA are resolved in code
   from the profile; JEV only picks which field they belong in.
+
+## Local System One and free cloud backups
+
+`JEV_PROVIDER` accepts `typesafe`, `openrouter` and `local`. A local run needs
+no key and costs nothing:
+
+```dotenv
+JEV_PROVIDER=local
+JEV_BASE_URL=http://127.0.0.1:9931/v1/systemone
+JEV_MODEL=ggml-org/Kev-4B-GGUF:Q4_K_M
+```
+
+Start the llama.cpp server on this machine before a local run:
+
+```powershell
+llama-server -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 16384 -b 4096 -ub 4096 -ngl 99
+```
+
+llama.cpp serves TypeSafe's System One contract at `POST /v1/systemone`. The
+batch flags matter: a decision prompt is evaluated in one ubatch, and the
+default 512-token physical batch is too small for a long form. In local mode
+the tool also asks 15 fields per mapping call and shows at most 25 dropdown
+options, both tunable in `src/config.ts` (`JEV_LOCAL`). Descriptions are capped
+at 7,000 characters and a call may take 60 seconds. Local cost is always $0,
+so the spend cap and the cost report stay truthful.
+
+Ollama is **not** a System One backend. Its `/v1/systemone` route exists but
+rejects ordinary chat models (`"is not a llama.cpp decision model"`). Use
+llama.cpp for decisions; Ollama is for a local generative writer later.
+
+A zero-VRAM backup is one `.env` line, for example:
+
+```dotenv
+JEV_PROVIDER=openrouter
+JEV_MODEL=perplexity/pplx-decider-v1.3:free
+```
+
+`JEV_MODEL` overrides the pinned model of any provider. Free OpenRouter models
+have their own daily request limits, so they suit a short run, not a full
+search over thousands of postings.
+
+## Refusals
+
+A decision model may return `{"type":"refusal"}` for one question while
+answering the others. The client accepts that answer and each consumer fails
+closed for that field alone: a refused core rating gate skips the job, a
+refused form field goes to review, a refused page state is held as `other`, a
+refused memory match is ignored, and a refused email classification waits for
+the person. A refusal is never read as "no" or as permission to fill.

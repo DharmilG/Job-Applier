@@ -5,7 +5,6 @@
 import { JEV } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice, noul } from "../jev/questions.js";
-import type { ChoiceAnswer, NoulAnswer } from "../jev/types.js";
 import { truncate } from "../util/text.js";
 
 export type PageState = {
@@ -43,14 +42,21 @@ export async function decidePageState(jev: JevClient, pageText: string, url: str
     },
     jobId ? `page-state:${jobId}` : "page-state",
   );
-  const s = answers.state as ChoiceAnswer;
+  // A refused question is held, never read as a safe "no": the page is treated as unknown and the
+  // requirements are assumed present, so a form the model would not judge is not sent by mistake.
+  const raw = answers.state;
+  const s = raw?.type === "choice" ? raw : undefined;
+  const yes = (key: string, refusedValue = 0) => {
+    const answer = answers[key];
+    return answer?.type === "noul" ? answer.noul : refusedValue;
+  };
   return {
-    state: s.choice as PageState["state"],
-    confidence: s.confidence,
-    probabilities: s.probabilities,
-    hasApplyButton: (answers.has_apply_button as NoulAnswer).noul,
-    hasMorePages: (answers.has_more_pages as NoulAnswer).noul,
-    requiresReferences: (answers.requires_references as NoulAnswer).noul,
-    requiresCoverLetter: (answers.requires_cover_letter as NoulAnswer).noul,
+    state: (s?.choice as PageState["state"] | undefined) ?? "other",
+    confidence: s?.confidence ?? 0,
+    probabilities: s?.probabilities ?? {},
+    hasApplyButton: yes("has_apply_button"),
+    hasMorePages: yes("has_more_pages"),
+    requiresReferences: yes("requires_references", 1),
+    requiresCoverLetter: yes("requires_cover_letter", 1),
   };
 }

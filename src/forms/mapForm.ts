@@ -8,7 +8,7 @@
  * Checkboxes: a noul, "should this be checked".
  * File inputs: resume upload, no model needed.
  */
-import { FORM, CACHE, PATHS } from "../config.js";
+import { FORM, CACHE, PATHS, jevFieldsPerCall, jevMaxOptions } from "../config.js";
 import { hashOf, KeyedCache } from "../util/cache.js";
 import { isoOf, shapedForBox, toYmd } from "../util/dates.js";
 import type { JevClient } from "../jev/client.js";
@@ -250,7 +250,7 @@ export function questionsFor(fields: DumpedField[]): Questions {
 
 /** A list JEV can pick from directly: present, and short enough to show whole. */
 export function hasChoosableOptions(f: DumpedField): boolean {
-  return (f.kind === "select" || f.kind === "radio" || f.kind === "combobox") && f.options.length > 0 && f.options.length <= FORM.maxOptionsForJev;
+  return (f.kind === "select" || f.kind === "radio" || f.kind === "combobox") && f.options.length > 0 && f.options.length <= jevMaxOptions();
 }
 
 const SALARY_LABEL = /salary|compensation|desired pay|expected pay|pay (rate|range|expectation)|hourly rate|wage/i;
@@ -432,8 +432,9 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
       return { ...(await ask(chunk.slice(0, half))), ...(await ask(chunk.slice(half))) };
     }
   };
-  for (let i = 0; i < askable.length; i += FORM.fieldsPerCall) {
-    const chunk = askable.slice(i, i + FORM.fieldsPerCall);
+  const perCall = jevFieldsPerCall();
+  for (let i = 0; i < askable.length; i += perCall) {
+    const chunk = askable.slice(i, i + perCall);
     const answers = await ask(chunk);
     for (const f of chunk) planned.push(planField(f, answers[f.id], profile, job));
   }
@@ -495,6 +496,7 @@ export function planField(f: DumpedField, answer: Answer | undefined, profile: P
   if (SIGNATURE_LABEL.test(f.label)) return { ...base, action: "review", key: "signature", value: null, confidence: 1, note: "signing an agreement is for the candidate to do" };
   if (isSlotChoice(f)) return { ...base, action: "review", key: "schedule", value: null, confidence: 1, note: "choosing a date or a time slot is for the candidate to do" };
   if (!answer) return { ...base, action: "review", key: "unknown", value: null, confidence: 0, note: "no answer" };
+  if (answer.type === "refusal") return { ...base, action: "review", key: "unknown", value: null, confidence: 0, note: "the decision model refused this field" };
 
   if (f.kind === "checkbox") {
     // Whether the person goes by another name is a fact in the profile, not a judgement about the box.

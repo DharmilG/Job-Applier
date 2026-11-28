@@ -7,7 +7,7 @@
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { JEV, jevProvider, PATHS, type JevProvider } from "../config.js";
+import { jevEndpoint, jevModel, jevProvider, jevTimeoutMs, JEV, PATHS, type JevProvider } from "../config.js";
 import { registerSecret } from "../util/redact.js";
 import { DecisionResponse, type Answer, type Questions, type State, type Usage } from "./types.js";
 
@@ -55,17 +55,17 @@ export class JevClient {
     this.provider = chosen ?? "openrouter";
     const p = JEV.providers[this.provider];
     const key = opts.apiKey ?? process.env[p.keyEnv]?.trim();
-    if (!key) {
+    if (!key && this.provider !== "local") {
       throw new JevError(chosen
         ? `${p.keyEnv} is not set, and JEV_PROVIDER asks for ${p.name}. Add the key to .env or change JEV_PROVIDER.`
         : `Neither ${JEV.providers.typesafe.keyEnv} nor ${JEV.providers.openrouter.keyEnv} is set. Copy .env.example to .env and add one key.`);
     }
-    this.apiKey = key;
+    this.apiKey = key ?? "";
     // A TypeSafe key has no fixed shape for the patterns in scrub to catch, so the value itself is kept out of every log.
-    registerSecret(key);
+    if (this.apiKey) registerSecret(this.apiKey);
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.endpoint = opts.endpoint ?? p.endpoint;
-    this.model = opts.model ?? p.model;
+    this.endpoint = opts.endpoint ?? jevEndpoint(this.provider);
+    this.model = opts.model ?? jevModel(this.provider);
     this.spendCapUsd = opts.spendCapUsd ?? JEV.runSpendCapUsd;
     this.usageLog = opts.usageLog === undefined ? PATHS.jevUsage : opts.usageLog;
     this.siteUrl = opts.siteUrl ?? process.env.OPENROUTER_SITE_URL;
@@ -79,10 +79,8 @@ export class JevClient {
       throw new JevError(`JEV spend cap of $${this.spendCapUsd} reached for this run`);
     }
     const body = JSON.stringify({ model: this.model, state, questions });
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.apiKey}`,
-      "Content-Type": "application/json",
-    };
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
     if (this.provider === "openrouter" && this.siteUrl) headers["HTTP-Referer"] = this.siteUrl;
     if (this.provider === "openrouter" && this.siteName) headers["X-OpenRouter-Title"] = this.siteName;
 
@@ -90,7 +88,7 @@ export class JevClient {
     for (let attempt = 0; attempt <= JEV.maxRetries; attempt++) {
       if (attempt > 0) await sleep(JEV.retryBaseMs * 2 ** (attempt - 1));
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), JEV.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), jevTimeoutMs());
       try {
         const res = await this.fetchImpl(this.endpoint, { method: "POST", headers, body, signal: controller.signal });
         const text = await res.text();
@@ -123,7 +121,7 @@ export class JevClient {
     const u = res.usage ?? {};
     // TypeSafe reports tokens and no cost, so the cost is worked out at the list price. Logged
     // either way, since the daily spend limit is read from the usage log.
-    const cost = u.cost ?? (u.input_tokens ?? 0) * JEV.inputUsdPerToken;
+    const cost = this.provider === "local" ? 0 : (u.cost ?? (u.input_tokens ?? 0) * JEV.inputUsdPerToken);
     this.usage.calls += 1;
     this.usage.inputTokens += u.input_tokens ?? 0;
     this.usage.outputTokens += u.output_tokens ?? 0;
@@ -152,7 +150,8 @@ export class JevClient {
     if (missing.length) throw new JevError(`JEV left questions unanswered on ${label}: ${missing.join(", ")}`);
     for (const [key, q] of Object.entries(questions)) {
       const a = answers[key];
-      if (a && a.type !== q.type) throw new JevError(`JEV answered ${key} as ${a.type}, expected ${q.type}`);
+      // A refusal is a valid answer to one question: the consumer fails closed for that field only.
+      if (a && a.type !== "refusal" && a.type !== q.type) throw new JevError(`JEV answered ${key} as ${a.type}, expected ${q.type}`);
     }
   }
 }

@@ -20,7 +20,7 @@ import { z } from "zod";
 import { MEMORY, PATHS } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice } from "../jev/questions.js";
-import type { ChoiceAnswer, Questions } from "../jev/types.js";
+import type { Questions } from "../jev/types.js";
 
 /** A field still open on a form, as the writer and the memory both see it. */
 export type OpenField = {
@@ -237,7 +237,9 @@ export async function recallSimilar(jev: JevClient, mem: MemoryFile, fingerprint
   if (!asked.size) return hits;
   const answers = await jev.decide({ task: "Match each new application-form question to an earlier question that asks for exactly the same information, or to none." }, questions, label);
   for (const [id, { f, candidates }] of asked) {
-    const a = answers[id] as ChoiceAnswer;
+    const a = answers[id];
+    // A refused or unexpected answer means no remembered question is reused for this field.
+    if (a?.type !== "choice") continue;
     const picked = /^q\d+$/.test(a.choice) ? candidates[Number(a.choice.slice(1))] : undefined;
     const value = picked ? fits(picked.value, f) : null;
     if (picked && value !== null && a.confidence >= MEMORY.sameQuestionConfidence) hits.set(f.selector, { value, reusable: true, source: "similar question", from: picked.company });

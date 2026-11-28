@@ -77,6 +77,7 @@ export function checkClaude(): Check {
 
 /** The JEV key for the provider in use: TypeSafe's or OpenRouter's (`jevProvider()`). */
 export function checkKey(key?: string, provider: JevProvider | null = jevProvider()): Check {
+  if (provider === "local") return { name: "JEV key", ok: true, detail: "local System One endpoint, no key needed", fix: "" };
   const p = JEV.providers[provider ?? "openrouter"];
   const value = key ?? process.env[p.keyEnv] ?? "";
   const ok = value.trim().length > 0;
@@ -152,8 +153,11 @@ export function checkAccounts(store: SecretStore = defaultStore(), files: { acco
 
 /** One tiny JEV call: proves the key is valid and has credit. */
 export async function checkKeyOnline(): Promise<Check> {
-  const p = JEV.providers[jevProvider() ?? "openrouter"];
-  const fix = `Check the key at ${p.keysUrl} and that the account has credit`;
+  const provider = jevProvider();
+  const p = JEV.providers[provider ?? "openrouter"];
+  const fix = provider === "local"
+    ? "Start llama-server with -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 16384 -b 4096 -ub 4096 -ngl 99"
+    : `Check the key at ${p.keysUrl} and that the account has credit`;
   try {
     const jev = new JevClient({ usageLog: null });
     await jev.decide("The sky is blue.", { ok: noul("Does the text mention a colour?") }, "doctor");

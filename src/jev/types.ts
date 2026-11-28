@@ -43,7 +43,11 @@ export const ScoreAnswer = z.object({
   probabilities: z.record(z.string(), z.number()),
   confidence: z.number().min(0).max(1),
 });
-export const Answer = z.discriminatedUnion("type", [NoulAnswer, ChoiceAnswer, ScoreAnswer]);
+/** A provider declined one question. Other questions in the same request still have answers. */
+export const RefusalAnswer = z.object({ type: z.literal("refusal") });
+export type RefusalAnswer = z.infer<typeof RefusalAnswer>;
+
+export const Answer = z.discriminatedUnion("type", [NoulAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]);
 export type Answer = z.infer<typeof Answer>;
 export type NoulAnswer = z.infer<typeof NoulAnswer>;
 export type ChoiceAnswer = z.infer<typeof ChoiceAnswer>;

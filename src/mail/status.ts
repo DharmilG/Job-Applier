@@ -12,7 +12,6 @@ import { z } from "zod";
 import { INBOX, PATHS } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice } from "../jev/questions.js";
-import type { ChoiceAnswer } from "../jev/types.js";
 import { Response, type QueueEntry } from "../jobs/queue.js";
 import { withStore, writeAtomic } from "../util/store.js";
 
@@ -122,7 +121,7 @@ export async function readInbox(client: BriefClient, jev: JevClient | null, entr
     let kind = kindByRules(mail.subject, mail.snippet);
     let sure = kind !== null && kind !== "unclear";
     if (!sure && jev) {
-      const a = (await jev.decide(
+      const answer = (await jev.decide(
         { subject: mail.subject.slice(0, INBOX.subjectChars), preview: mail.snippet.slice(0, INBOX.snippetChars) },
         {
           kind: choice("What is this email from an employer about a job application?", {
@@ -135,7 +134,13 @@ export async function readInbox(client: BriefClient, jev: JevClient | null, entr
           }),
         },
         "inbox",
-      )).kind as ChoiceAnswer;
+      )).kind;
+      // A refusal is kept for the person, never guessed from an email's words alone.
+      if (answer?.type !== "choice") {
+        out.push({ mail, kind: null, entry: null, sure: false, why: "the decision model refused to judge this email" });
+        continue;
+      }
+      const a = answer;
       kind = a.choice === "other" ? null : (a.choice as Response);
       sure = a.confidence >= INBOX.jevConfidence;
       if (a.choice === "other" && sure) {

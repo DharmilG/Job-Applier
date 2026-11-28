@@ -94,7 +94,7 @@ export function loadEnv(file = path.join(ROOT, ".env")): void {
   }
 }
 
-export type JevProvider = "typesafe" | "openrouter";
+export type JevProvider = "typesafe" | "openrouter" | "local";
 
 export const JEV = {
   /**
@@ -117,6 +117,14 @@ export const JEV = {
       keyEnv: "OPENROUTER_API_KEY",
       keysUrl: "https://openrouter.ai/keys",
     },
+    /** A local llama.cpp System One endpoint. No key: the server listens on loopback only. */
+    local: {
+      name: "Local System One",
+      endpoint: "http://127.0.0.1:9931/v1/systemone",
+      model: "ggml-org/Kev-4B-GGUF:Q4_K_M",
+      keyEnv: "",
+      keysUrl: "",
+    },
   },
   /**
    * The list price per input token, $0.042 per million at both providers; output tokens are free.
@@ -134,6 +142,18 @@ export const JEV = {
   retryBaseMs: 500,
   /** Hard stop for one discover run, in USD. The model page lists $0.042 per million input tokens. */
   runSpendCapUsd: 1.0,
+} as const;
+
+/**
+ * Smaller requests for a local decision model on a laptop. llama.cpp evaluates a whole decision
+ * prompt in one ubatch; 15 fields per call and 25 visible options keep it inside the batch.
+ */
+export const JEV_LOCAL = {
+  fieldsPerCall: 15,
+  maxOptionsForJev: 25,
+  contextTokens: 16384,
+  maxDescriptionChars: 7000,
+  timeoutMs: 60_000,
 } as const;
 
 /** A whole number from the environment, kept between lo and hi; the default when it is unset or not a number. */
@@ -598,11 +618,26 @@ export const REPORT = {
  */
 export function jevProvider(): JevProvider | null {
   const asked = (process.env.JEV_PROVIDER ?? "").trim();
-  if (asked === "typesafe" || asked === "openrouter") return asked;
+  if (asked === "typesafe" || asked === "openrouter" || asked === "local") return asked;
   if (process.env.TYPESAFE_API_KEY?.trim()) return "typesafe";
   if (process.env.OPENROUTER_API_KEY?.trim()) return "openrouter";
   return null;
 }
+
+/** True when the decision model runs on this machine. Local mode needs smaller requests and no key. */
+export const jevLocal = (): boolean => jevProvider() === "local";
+/** The endpoint a JEV client uses. JEV_BASE_URL overrides the local default. */
+export function jevEndpoint(provider: JevProvider = jevProvider() ?? "openrouter"): string {
+  return provider === "local" ? (process.env.JEV_BASE_URL?.trim() || JEV.providers.local.endpoint) : JEV.providers[provider].endpoint;
+}
+/** The model a JEV client names. JEV_MODEL overrides any provider's pinned model. */
+export function jevModel(provider: JevProvider = jevProvider() ?? "openrouter"): string {
+  return process.env.JEV_MODEL?.trim() || JEV.providers[provider].model;
+}
+export const jevFieldsPerCall = (): number => (jevLocal() ? JEV_LOCAL.fieldsPerCall : FORM.fieldsPerCall);
+export const jevMaxOptions = (): number => (jevLocal() ? JEV_LOCAL.maxOptionsForJev : FORM.maxOptionsForJev);
+export const jevMaxDescriptionChars = (): number => (jevLocal() ? JEV_LOCAL.maxDescriptionChars : JEV.maxDescriptionChars);
+export const jevTimeoutMs = (): number => (jevLocal() ? JEV_LOCAL.timeoutMs : JEV.timeoutMs);
 
 export type WriterBackend = "claude-code" | "api" | "codex" | "openai";
 const WRITER_BACKENDS: readonly WriterBackend[] = ["claude-code", "api", "codex", "openai"];

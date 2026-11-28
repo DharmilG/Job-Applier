@@ -3,7 +3,7 @@
  * Ashby's search boxes) is read and set through them, which is instant. Anything
  * else is opened with a real click, searched by typing, and picked by clicking.
  */
-import { BROWSER, FORM } from "../config.js";
+import { BROWSER, FORM, jevMaxOptions } from "../config.js";
 import type { DumpedField } from "../forms/fields.js";
 import { sleep, type Page } from "./cdp.js";
 import { inFront, norm, shownValues, trace, type Point } from "./session.js";
@@ -147,7 +147,7 @@ export async function readDropdownOptions(page: Page, fields: DumpedField[]): Pr
       .filter((f) => f.kind === "combobox" && f.options.length === 0)
       .map(async (f) => {
         const opts = await readOptions(page, f.selector);
-        if (opts.length > 0 && opts.length <= FORM.maxOptionsForJev) f.options = opts.map((o) => ({ value: o, label: o }));
+        if (opts.length > 0 && opts.length <= jevMaxOptions()) f.options = opts.map((o) => ({ value: o, label: o }));
       }),
   );
 }

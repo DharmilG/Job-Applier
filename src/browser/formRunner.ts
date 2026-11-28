@@ -6,7 +6,7 @@
  * Nothing here sends an application: that is submit.ts.
  */
 import path from "node:path";
-import { BROWSER, FORM, MEMORY, RUN } from "../config.js";
+import { BROWSER, FORM, jevMaxOptions, MEMORY, RUN } from "../config.js";
 import { isApplicationForm, type DumpedField, type FieldsDump, type FillPlan } from "../forms/fields.js";
 import { gateAnswer, hasChoosableOptions, mapForm } from "../forms/mapForm.js";
 import { decidePageState } from "../forms/pageState.js";
@@ -386,7 +386,7 @@ async function secondLook(page: Page, jev: JevClient, profile: Profile, job: Job
     if (!hasChoosableOptions(f) && failed.some((x) => x.selector === f.selector)) {
       const wanted = planned?.value ?? "";
       const pool = f.kind === "select" ? f.options : (await candidateOptions(page, f.selector, wanted)).map((o) => ({ value: o, label: o }));
-      const keep = new Set(closestOptions(pool.map((o) => o.label), wanted, FORM.maxOptionsForJev));
+      const keep = new Set(closestOptions(pool.map((o) => o.label), wanted, jevMaxOptions()));
       const options = pool.filter((o) => keep.has(o.label));
       if (options.length) again.push({ ...f, options });
     } else if (f.kind === "combobox" && hasChoosableOptions(f) && planned && planned.action !== "fill" && /no option fits|left unselected/.test(planned.note ?? "")) {

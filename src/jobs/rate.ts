@@ -6,7 +6,7 @@
 import { FIT_WEIGHTS, GRADUATION_MISMATCH_MULTIPLIER, RECENCY_FLOOR, DISCOVER, WANTS } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice, noul, score, scoreToUnit } from "../jev/questions.js";
-import type { Answer, ChoiceAnswer, NoulAnswer, Questions, ScoreAnswer } from "../jev/types.js";
+import type { Answer, ChoiceAnswer, Questions } from "../jev/types.js";
 import { monthName, sponsorshipLater, usStatus, type Profile } from "../profile/schema.js";
 import { locationTier, type LocationTier } from "./hardFilters.js";
 import { ageDays, type Job } from "./normalize.js";
@@ -149,36 +149,40 @@ export async function rateJob(jev: JevClient, job: Job, profile: Profile, now = 
 const NO_WANTS: Wants = { levels: [], places: [], remote: "open", relocate: true, areas: [] };
 
 export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now = new Date(), us: { authorized: boolean; citizen: boolean } = { authorized: false, citizen: false }, wants: Wants = NO_WANTS): FitResult {
-  // A rating saved before a question existed simply lacks it; that reads as "no".
-  const n = (k: string) => (answers[k] as NoulAnswer | undefined)?.noul ?? 0;
-  const c = (k: string) => answers[k] as ChoiceAnswer;
-  const s = (k: string) => answers[k] as ScoreAnswer;
+  // A rating saved before a question existed simply lacks it; that reads as "no". A refusal is an
+  // answer that cannot be used: core gates fail closed, optional ones are ignored.
+  const a = (k: string) => answers[k];
+  const n = (k: string) => { const x = a(k); return x?.type === "noul" ? x.noul : 0; };
+  const c = (k: string) => { const x = a(k); return x?.type === "choice" ? x : undefined; };
+  const s = (k: string) => { const x = a(k); return x?.type === "score" ? x : undefined; };
+  const refused = (k: string) => a(k)?.type === "refusal";
   const reasons: string[] = [];
 
   const codeTier = locationTier(job.locations);
-  const tier: LocationTier = codeTier !== "unclear" ? codeTier : (c("location_tier").choice as LocationTier);
+  const tier: LocationTier = codeTier !== "unclear" ? codeTier : ((c("location_tier")?.choice as LocationTier | undefined) ?? "unclear");
 
   let skipReason: string | null = null;
-  if (n("is_software_role") < 0.5) skipReason = "not a software role";
-  else if (c("level").choice === "experienced" && c("level").confidence >= 0.6) skipReason = "requires professional experience";
+  if (["is_software_role", "level", "work_auth"].some(refused)) skipReason = "the decision model refused a core judgement";
+  else if (n("is_software_role") < 0.5) skipReason = "not a software role";
+  else if (c("level")?.choice === "experienced" && (c("level")?.confidence ?? 0) >= 0.6) skipReason = "requires professional experience";
   else if (n("is_unpaid") > 0.7) skipReason = "unpaid";
   else if (n("needs_advanced_degree") > 0.7) skipReason = "advanced degree required";
-  else if (c("work_auth").choice === "us_no_sponsorship" && c("work_auth").confidence >= 0.5 && !us.authorized) skipReason = "US role, no sponsorship";
-  else if (c("work_auth").choice === "us_citizenship_required" && c("work_auth").confidence >= 0.5 && !us.citizen) skipReason = "US citizenship or clearance required";
+  else if (c("work_auth")?.choice === "us_no_sponsorship" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.authorized) skipReason = "US role, no sponsorship";
+  else if (c("work_auth")?.choice === "us_citizenship_required" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.citizen) skipReason = "US citizenship or clearance required";
   else if (job.ats === "other" && n("needs_account") > 0.9) skipReason = "needs an account to apply";
   else if (n("requires_references") > 0.85) skipReason = "references required";
   else if (levelRefusedByTitle(job.title, wants)) skipReason = levelRefusedByTitle(job.title, wants);
-  else if (unwantedLevel(c("level"), wants)) skipReason = `${c("level").choice === "internship" ? "an internship" : "a full-time role"}, and you asked for ${wants.levels.map((l) => LEVEL_WORDS[l]).join(" or ")}`;
+  else if (unwantedLevel(c("level"), wants)) skipReason = `${c("level")?.choice === "internship" ? "an internship" : "a full-time role"}, and you asked for ${wants.levels.map((l) => LEVEL_WORDS[l]).join(" or ")}`;
 
   const level = c("level")?.choice;
   const levelFit = wants.levels.length && (level === "internship" || level === "new_grad") && !wants.levels.includes(level as Level)
     ? WANTS.otherLevelFit
-    : ({ internship: 1, new_grad: 1, experienced: 0.1, other: 0.3 }[level] ?? 0.3);
-  const termFit = { summer: 1, new_grad: 1, winter: 0.8, earlier: 0.3, other: 0.5 }[c("term").choice] ?? 0.5;
+    : ({ internship: 1, new_grad: 1, experienced: 0.1, other: 0.3 }[level ?? "other"] ?? 0.3);
+  const termFit = ({ summer: 1, new_grad: 1, winter: 0.8, earlier: 0.3, other: 0.5 }[c("term")?.choice ?? "other"]) ?? 0.5;
   const components = {
-    stackMatch: scoreToUnit(s("stack_match").score, LEVELS5.length),
-    experienceMatch: scoreToUnit(s("experience_match").score, LEVELS5.length),
-    callbackLikelihood: scoreToUnit(s("callback_likelihood").score, 5),
+    stackMatch: scoreToUnit(s("stack_match")?.score ?? 0, LEVELS5.length),
+    experienceMatch: scoreToUnit(s("experience_match")?.score ?? 0, LEVELS5.length),
+    callbackLikelihood: scoreToUnit(s("callback_likelihood")?.score ?? 0, 5),
     levelFit,
     termFit,
     interviewPractical: n("interview_practical"),
@@ -186,8 +190,8 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   let base = 0;
   for (const [k, w] of Object.entries(FIT_WEIGHTS)) base += w * (components[k as keyof typeof components] ?? 0);
   // With areas named, the area match joins the score and the weights are scaled back to a total of one.
-  const area = answers.area_match as ScoreAnswer | undefined;
-  if (wants.areas.length && area) {
+  const area = a("area_match");
+  if (wants.areas.length && area?.type === "score") {
     const areaMatch = scoreToUnit(area.score, LEVELS5.length);
     (components as Record<string, number>).areaMatch = areaMatch;
     const total = Object.values(FIT_WEIGHTS).reduce((a, b) => a + b, 0);
@@ -199,13 +203,13 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   const gradExcluded = n("graduation_excluded") > 0.7;
   const scoreValue = Math.round(base * placeMultiplier(job, tier, wants) * recency * (gradExcluded ? GRADUATION_MISMATCH_MULTIPLIER : 1) * 1000) / 1000;
 
-  if (c("work_auth").choice === "us_sponsors" && !us.authorized) reasons.push("US role, sponsorship offered");
-  if (c("work_auth").choice === "unclear" && tier === "us" && !us.authorized) reasons.push("US role, sponsorship not stated");
+  if (c("work_auth")?.choice === "us_sponsors" && !us.authorized) reasons.push("US role, sponsorship offered");
+  if (c("work_auth")?.choice === "unclear" && tier === "us" && !us.authorized) reasons.push("US role, sponsorship not stated");
   if (gradExcluded) reasons.push("asks for a different graduation date");
   if (n("returning_student_required") > 0.6) reasons.push("may require returning to school after the term");
   if (n("interview_practical") > 0.6) reasons.push("practical interview process");
-  reasons.push(`stack ${LEVELS5[Math.round(s("stack_match").score)] ?? ""}`.toLowerCase());
-  reasons.push(`callback ${s("callback_likelihood").legend[String(Math.round(s("callback_likelihood").score))] ?? ""}`.toLowerCase());
+  reasons.push(`stack ${LEVELS5[Math.round(s("stack_match")?.score ?? 0)] ?? ""}`.toLowerCase());
+  reasons.push(`callback ${s("callback_likelihood")?.legend?.[String(Math.round(s("callback_likelihood")?.score ?? 0))] ?? ""}`.toLowerCase());
 
   const decision: FitResult["decision"] = skipReason ? "skip" : scoreValue >= DISCOVER.applyThreshold ? "apply" : "below_threshold";
   return { score: scoreValue, decision, skipReason, reasons, components, locationTier: tier, answers };
