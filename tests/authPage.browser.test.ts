@@ -35,8 +35,31 @@ const freePort = () =>
     });
   });
 
+/** Windows keeps Chrome's profile files open after the parent exits. Kill the tree, then retry EPERM. */
+async function removeProfile(dir: string, child: ChildProcess | undefined): Promise<void> {
+  if (!dir) return;
+  if (child && child.exitCode === null) child.kill();
+  if (child) for (let i = 0; i < 40 && child.exitCode === null; i++) await sleep(50);
+  if (process.platform === "win32" && child?.pid) {
+    await new Promise<void>((r) => {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", env: childEnv(), windowsHide: true });
+      killer.on("error", () => r());
+      killer.on("close", () => r());
+    });
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM" || attempt >= 39) throw err;
+      await sleep(250);
+    }
+  }
+}
+
 describe.skipIf(!existsSync(BROWSER.chromePath))("the sign-in in a real browser", () => {
-  let chrome: ChildProcess;
+  let chrome: ChildProcess | undefined;
   let port = 0;
   let profile = "";
   const boards: MockBoard[] = [];
@@ -54,11 +77,11 @@ describe.skipIf(!existsSync(BROWSER.chromePath))("the sign-in in a real browser"
   }, 90_000);
 
   afterAll(async () => {
-    chrome?.kill();
+    // Close the browser first so mock board servers can let go of their sockets.
+    if (chrome && chrome.exitCode === null) chrome.kill();
     await Promise.all(boards.map((b) => b.close()));
-    await sleep(300);
-    rmSync(profile, { recursive: true, force: true });
-  });
+    await removeProfile(profile, chrome);
+  }, 60_000);
 
   /** A fresh, private tab on a fresh mock board, with the adapter pointed at that board. */
   async function open(opts: { verifies?: boolean } = {}) {
