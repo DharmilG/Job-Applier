@@ -206,6 +206,8 @@ export async function runChecks(online: boolean): Promise<Check[]> {
   const claude = checkClaude();
   const key = checkKey();
   const checks = [checkNode(), checkChrome(), claude, key, profileCheck, checkResume(profile), ...checkOwnWords(), checkQueue(), checkAccounts()];
+  const go = profile?.resumeVariants?.go;
+  if (go?.enabled) checks.push({ name: "Go resume", ok: existsSync(go.path), detail: existsSync(go.path) ? go.path : `no file at ${go.path}`, fix: "Set resumeVariants.go.path in data/profile.json" });
   if (online) {
     if (key.ok) checks.push(await checkKeyOnline());
     if (claude.ok) checks.push(await checkClaudeOnline());

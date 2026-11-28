@@ -45,6 +45,9 @@ export type FillReport = {
   writerCalled?: boolean;
   /** Set by a phased resolve: the answers were written away from the page and must still be read back. */
   offlineResolution?: boolean;
+  /** Which resume the mapper chose for this form, and why. */
+  resumeVariant?: "default" | "go";
+  resumeReason?: string;
   /** How many times this page's Next was pressed and the form stayed where it was. */
   refusals?: number;
   /** Which page of the form this report describes. A one-page form is page 1. */

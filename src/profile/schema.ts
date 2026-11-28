@@ -41,6 +41,7 @@ export const ProfileSchema = z.object({
     github: z.string().url(),
     website: z.string().url().optional(),
     portfolio: z.string().url().optional(),
+    twitter: z.string().url().optional(),
   }),
   education: z
     .array(
@@ -148,6 +149,10 @@ export const ProfileSchema = z.object({
     path: z.string(),
     filename: z.string(),
   }),
+  /** A second resume for roles that ask for Go. Disabled until its missing code link is supplied. */
+  resumeVariants: z.object({
+    go: z.object({ path: z.string(), filename: z.string(), enabled: z.boolean().default(false) }).optional(),
+  }).default({}),
   /** An academic transcript, attached only to a file box that asks for one. Leave it out and such a form is held for you. */
   transcript: z.object({ path: z.string() }).optional(),
   /** Three or four sentences used as the candidate side of every JEV rating call. */

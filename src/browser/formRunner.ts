@@ -17,6 +17,7 @@ import { loadMemory, recallExact, recallForm, recallSameFields, recallSimilar, r
 import { contextFingerprint, resolveOpenFields, type OpenField, type Resolution } from "../answers/resolve.js";
 import { openFieldsOf, putPending, removePending } from "../answers/writerInbox.js";
 import { shouldDeferRecall } from "../util/gpuSlot.js";
+import { chooseResume } from "../documents/resumeSelect.js";
 import type { QueueEntry } from "../jobs/queue.js";
 import { closeTab, ensureBrowser, newTab, Page, sleep } from "./cdp.js";
 import { candidateOptions, closestOptions, readDropdownOptions } from "./dropdowns.js";
@@ -223,7 +224,8 @@ async function fillPage(page: Page, jev: JevClient, profile: Profile, job: Job, 
   savePlan(job.id, d, plan);
   const read = await readBack(page, d, plan, failedRaw, uploaded);
   guide.learn([...read.failed, ...read.leftBlank]);
-  const partial = { jobId: job.id, company: job.company, title: job.title, ats: job.ats, ...read, takeHome: d.takeHome, page: at.page, earlier: at.earlier, hasNext: !!pickNext(plan.submitSelectors), seconds: (Date.now() - at.started) / 1000, jevCostUsd: (at.jevCostUsd ?? 0) + plan.jevCostUsd };
+  const resumeChoice = chooseResume(job, profile);
+  const partial = { jobId: job.id, company: job.company, title: job.title, ats: job.ats, ...read, takeHome: d.takeHome, page: at.page, earlier: at.earlier, hasNext: !!pickNext(plan.submitSelectors), seconds: (Date.now() - at.started) / 1000, jevCostUsd: (at.jevCostUsd ?? 0) + plan.jevCostUsd, resumeVariant: resumeChoice.variant, resumeReason: resumeChoice.reason };
   return saveReport({ ...partial, ready: isReady(partial) });
 }
 

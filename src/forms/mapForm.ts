@@ -21,6 +21,7 @@ import { countryOfLocations, locationTier } from "../jobs/hardFilters.js";
 import type { Job } from "../jobs/normalize.js";
 import { withDistinctLabels, type DumpedField, type FieldsDump, type FillPlan, type PlannedField } from "./fields.js";
 import { documentPolicy, documentsFor, tailorJob } from "../documents/tailor.js";
+import { chooseResume } from "../documents/resumeSelect.js";
 import { loadQueue } from "../jobs/queue.js";
 
 const NONE = "__none__";
@@ -90,7 +91,7 @@ export function buildFormState(profile: Profile, job: Job, dump: FieldsDump, fie
 }
 
 /** Raised whenever the gates below change, so a plan cached under the old rules is not reused. */
-const PLAN_VERSION = 11;
+const PLAN_VERSION = 12;
 
 /** A box that asks for somebody else's contact details: a reference, a supervisor, an emergency contact. Never the applicant's. */
 const OTHER_PERSON = /\b(reference|referee|referr(?:al|er)|referred by|supervisor|manager|emergency|next of kin|recruiter|contact person|guardian|parent|spouse|alternate|secondary)\b/i;
@@ -375,7 +376,7 @@ export async function mapForm(jev: JevClient, profile: Profile, job: Job, dump: 
   // The values a form happens to hold (an earlier fill, an autofill) do not change what belongs in it.
   const fields = dump.fields.map(({ value: _value, checked: _checked, ...rest }) => rest);
   // A plan made with the profile's resume is not the plan for a run that wants a tailored one, and the other way round.
-  const key = hashOf({ fields, submit: dump.submitSelectors, state: buildFormState(profile, job, { ...dump, url: "" }, []), form: FORM, documents: documentPolicy(), version: PLAN_VERSION });
+  const key = hashOf({ fields, submit: dump.submitSelectors, state: buildFormState(profile, job, { ...dump, url: "" }, []), form: FORM, documents: documentPolicy(), resume: chooseResume(job, profile).path, version: PLAN_VERSION });
   const hit = plans.get(key);
   if (hit) return { ...hit, jobId: job.id, url: dump.url, jevCostUsd: 0 };
   const plan = await mapFormFresh(jev, profile, job, dump);
@@ -438,6 +439,7 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
     const answers = await ask(chunk);
     for (const f of chunk) planned.push(planField(f, answers[f.id], profile, job));
   }
+  const resumeChoice = chooseResume(job, profile);
   const fileBoxes = dump.fields.filter((f) => f.kind === "file");
   const wants = fileBoxes.map(fileBoxWants);
   // A box that names no document is the resume box only when no other box on the form asks for the resume.
@@ -447,7 +449,7 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
     // The one transcript on file is the undergraduate one unless the profile holds a graduate degree.
     const graduate = profile.education.some((e) => /master|\bm\.?sc?\b|\bmba\b|ph\.?d|doctor/i.test(e.degree));
     const file =
-      want === "resume" ? (policy.resume && docs ? docs.resume : profile.resume.path)
+      want === "resume" ? (policy.resume && docs ? docs.resume : resumeChoice.path)
       : want === "cover" ? (policy.cover && docs?.cover ? docs.cover : null)
       : want === "transcript" || (want === "graduate_transcript" && graduate) ? (profile.transcript?.path ?? null)
       : null;
@@ -455,7 +457,7 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
       id: f.id, selector: f.selector, kind: f.kind, label: f.label, required: f.required,
       action: file ? "upload" : "skip", key: want === "resume" ? "resume_upload" : "leave_blank",
       value: file, optionLabel: null, confidence: 1,
-      note: file ? (want === "resume" && file !== profile.resume.path ? "the resume written for this job" : want === "cover" ? "the cover letter written for this job" : null) : want === "autofill" ? "autofill helper, skipped so it does not overwrite the plan" : want === "transcript" ? "asks for a transcript. Set transcript.path in your profile to attach one" : want === "graduate_transcript" ? "asks for a graduate transcript, and the profile has no graduate degree" : want === "cover" ? "asks for a cover letter. Run apply --cover to write one" : "not a resume upload",
+      note: file ? (want === "resume" && resumeChoice.variant === "go" ? "the Go resume, chosen because the posting asks for Go" : want === "resume" && file !== resumeChoice.path ? "the resume written for this job" : want === "cover" ? "the cover letter written for this job" : null) : want === "autofill" ? "autofill helper, skipped so it does not overwrite the plan" : want === "transcript" ? "asks for a transcript. Set transcript.path in your profile to attach one" : want === "graduate_transcript" ? "asks for a graduate transcript, and the profile has no graduate degree" : want === "cover" ? "asks for a cover letter. Run apply --cover to write one" : "not a resume upload",
     });
   });
   const ordered = dump.fields.map((f) => planned.find((p) => p.id === f.id) as PlannedField);

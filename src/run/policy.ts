@@ -14,8 +14,8 @@ export const Policy = z.object({
   target: z.number().int().min(1).max(DAILY.maxTarget).default(DAILY.target),
   /** Where a job may be: vancouver, canada, remote, us, international, unclear. Empty means anywhere the search kept. */
   where: z.array(z.enum(["vancouver", "canada", "india", "apac_remote", "remote", "us", "international", "unclear"])).default([]),
-  /** Which kinds of job: internship, new_grad. Empty means both. */
-  levels: z.array(z.enum(["internship", "new_grad"])).default([]),
+  /** Which kinds of job. The India role names map onto internship or new_grad. Empty means all. */
+  levels: z.array(z.enum(["internship", "new_grad", "sde1", "associate", "get", "founding_engineer"])).default([]),
   /** The lowest fit score a job may have. */
   minScore: z.number().min(0).max(1).default(DISCOVER.applyThreshold),
   /** Let an exact match be sent without a person at the keyboard. Off by default. */
@@ -56,6 +56,7 @@ export function policyRefuses(e: QueueEntry, p: Policy): string | null {
   const tier = e.fit?.locationTier;
   if (p.where.length && !(tier && (p.where as string[]).includes(tier))) return `it is not in ${p.where.join(", ")}`;
   const level = (e.fit?.answers.level as { choice?: string } | undefined)?.choice;
-  if (p.levels.length && !(level && (p.levels as string[]).includes(level))) return `it is not ${p.levels.join(" or ")}`;
+  const named = p.levels.map((l) => (l === "internship" ? "internship" : "new_grad"));
+  if (named.length && !(level && named.includes(level as "internship" | "new_grad"))) return `it is not ${p.levels.join(" or ")}`;
   return null;
 }
