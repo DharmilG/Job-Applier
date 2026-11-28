@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "tweets": [
+    {
+      "tweetUrl": "https://twitter.com/example_founder/status/1001?s=20",
+      "tweetId": "1001",
+      "authorHandle": "@Example_Founder",
+      "authorName": "Example Founder",
+      "postedAt": "2026-11-27T10:00:00Z",
+      "text": "We are hiring a backend engineering intern in Bengaluru. Apply here.",
+      "expandedUrls": ["https://job-boards.greenhouse.io/example/jobs/101"],
+      "sourceKind": "bookmark"
+    },
+    {
+      "tweetUrl": "https://x.com/example_founder/status/1001",
+      "tweetId": "1001",
+      "authorHandle": "@example_founder",
+      "text": "Duplicate capture of the same post.",
+      "expandedUrls": ["https://job-boards.greenhouse.io/example/jobs/101"],
+      "sourceKind": "search"
+    },
+    {
+      "tweetUrl": "https://x.com/another_founder/status/1002",
+      "tweetId": "1002",
+      "authorHandle": "another_founder",
+      "text": "Hiring a fresher frontend engineer. DM me or email jobs@example.invalid.",
+      "expandedUrls": [],
+      "sourceKind": "list",
+      "extractedEmail": "jobs@example.invalid",
+      "dmRequested": true,
+      "company": "Example Labs"
+    }
+  ]
+}

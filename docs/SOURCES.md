@@ -36,6 +36,33 @@ LinkedIn, Internshala, Wellfound and Instahyre are **not** scraped: export a
 CSV into `data/imports/` and let the tool score it instead. Link shorteners
 `go.vansh.nyc` and `t.co` are followed by redirect only.
 
+## Assisted X discovery
+
+`/x-discover` is manual only. The agent drives your own logged-in Chrome with
+`@opencode/browse`, copies expanded URLs into `data/imports/x-<date>.json`,
+and then `npx jev x-discover` routes ATS links to the queue and other hiring
+posts to outreach. No scheduling, no sign-in, no CAPTCHA, no auto-follow.
+
+If your harness supports a site allow-list for the browse MCP, the intent is
+to permit only `x.com` and `twitter.com` during this skill. The exact field
+name depends on your OpenCode version, so check its config schema before
+you add anything. Illustrative only (this file does not edit your config):
+
+```jsonc
+// ~/.config/opencode/opencode.jsonc, added by you if you want an explicit guard
+{
+  "mcp": {
+    "servers": {
+      "browse": { "allowedSites": ["x.com", "twitter.com"] }
+    }
+  }
+}
+```
+
+Keep the merge additive: preserve your existing browse server command and
+environment. `jev` itself never opens X; its own CDP Chrome on port 9333 is
+only for filling job forms.
+
 ## Descriptions
 
 The rating needs the posting text. `src/jobs/describe.ts` gets it from the

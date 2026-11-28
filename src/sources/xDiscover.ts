@@ -1,0 +1,214 @@
+/**
+ * Assisted X handoff. This module never opens a browser or a mailbox: the harness writes captured
+ * tweets to data/imports/x-*.json, and this code validates, deduplicates and routes them.
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { PATHS } from "../config.js";
+import { withStore, writeAtomic } from "../util/store.js";
+import { atsFromUrl, canonicalUrl, jobId } from "../jobs/normalize.js";
+import type { Job } from "../jobs/normalize.js";
+import { entryFor, loadQueue, mutateQueue } from "../jobs/queue.js";
+import { followShortLink } from "./shortLinks.js";
+import { noul } from "../jev/questions.js";
+import type { JevClient } from "../jev/client.js";
+import { CapturedTweet, XImportFile, XOutreachFile, XWatchlistFile, type OutreachEntry, type XImportFile as Imports } from "./xSchema.js";
+
+const ATS_HOST = /(greenhouse|lever\.co|ashbyhq|workable\.com|rippling|bamboohr|jobvite|jazzhr|myworkdayjobs|ycombinator\.com\/companies\/[^/]+\/jobs\/)/i;
+const EMAIL = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/;
+const DM = /\b(dm|message|inbox) me\b/i;
+
+/** x.com and twitter.com are one site; tracking query strings are not part of a tweet's identity. */
+export function canonicalTweetUrl(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (!/(^|\.)twitter\.com$|(^|\.)x\.com$/i.test(host)) return canonicalUrl(url.trim());
+    const parts = u.pathname.split("/").filter(Boolean);
+    const status = parts.findIndex((p) => p === "status" || p === "statuses");
+    const handle = status > 0 ? parts[0] : "";
+    const id = status >= 0 ? parts[status + 1] : undefined;
+    return id ? `https://x.com/${handle}/status/${id}` : `https://x.com/${parts.join("/")}`;
+  } catch {
+    return url.trim();
+  }
+}
+
+export function loadXImport(file: string): Imports {
+  try {
+    return XImportFile.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch (err) {
+    throw new Error(`${file} is not a valid X import: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function xImportFiles(dir = PATHS.imports): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => /^x-.*\.json$/i.test(f)).map((f) => path.join(dir, f)).sort();
+}
+
+export function loadWatchlist(file = PATHS.xWatchlist): XWatchlistFile {
+  if (!existsSync(file)) return XWatchlistFile.parse({});
+  try {
+    return XWatchlistFile.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    return XWatchlistFile.parse({});
+  }
+}
+
+export function mutateWatchlist<T>(fn: (list: XWatchlistFile) => T, file = PATHS.xWatchlist): T {
+  return withStore(() => {
+    const list = loadWatchlist(file);
+    const out = fn(list);
+    writeAtomic(file, JSON.stringify(list, null, 2));
+    return out;
+  });
+}
+
+export function loadOutreach(file = PATHS.outreach): XOutreachFile {
+  if (!existsSync(file)) return XOutreachFile.parse({});
+  try {
+    return XOutreachFile.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    return XOutreachFile.parse({});
+  }
+}
+
+export function mutateOutreach<T>(fn: (list: XOutreachFile) => T, file = PATHS.outreach): T {
+  return withStore(() => {
+    const list = loadOutreach(file);
+    const out = fn(list);
+    writeAtomic(file, JSON.stringify(list, null, 2));
+    return out;
+  });
+}
+
+const OUTREACH_COLUMNS = ["id", "tweet_url", "founder_handle", "company", "email", "dm_method", "role_summary", "score", "status", "discovered_at", "updated_at", "reply_at", "reply_kind", "reply_snippet", "reply_message_id"] as const;
+
+export function outreachCsv(entries: OutreachEntry[]): string {
+  const cell = (v: string | number | undefined) => {
+    const s = String(v ?? "");
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = entries.map((e) => [
+    e.id, e.tweetUrl, e.founderHandle, e.company, e.email, e.dmMethod, e.roleSummary,
+    e.score, e.status, e.discoveredAt, e.updatedAt, e.replyAt, e.replyKind, e.replySnippet, e.replyMessageId,
+  ]);
+  return [OUTREACH_COLUMNS.join(","), ...rows.map((row) => row.map((v) => cell(v)).join(","))].join("\r\n") + "\r\n";
+}
+
+export function saveOutreachCsv(entries: OutreachEntry[], file = PATHS.outreachCsv): void {
+  writeAtomic(file, outreachCsv(entries));
+}
+
+/** Register a hiring account once, case-insensitively, and advance what was last seen. */
+export function registerAccount(tweet: CapturedTweet, now: string, file = PATHS.xWatchlist): void {
+  const handle = tweet.authorHandle.trim().replace(/^@/, "");
+  mutateWatchlist((list) => {
+    const found = list.accounts.find((a) => a.handle.toLowerCase() === handle.toLowerCase());
+    if (!found) {
+      list.accounts.push({ handle, discoveredAt: now, lastCheckedAt: now, lastSeenTweetId: tweet.tweetId, hitCount: 1 });
+      return;
+    }
+    found.lastCheckedAt = now;
+    found.hitCount += 1;
+    if (!found.lastSeenTweetId || Number(tweet.tweetId) > Number(found.lastSeenTweetId) || found.lastSeenTweetId === tweet.tweetId) found.lastSeenTweetId = tweet.tweetId;
+  }, file);
+}
+
+export type Route = { kind: "ats" | "outreach"; url?: string | undefined; email?: string | undefined; dmMethod?: string | undefined };
+
+/** ATS links first; everything else becomes outreach with a deterministic contact cue. */
+export async function routeTweet(tweet: CapturedTweet): Promise<Route> {
+  for (const raw of tweet.expandedUrls) {
+    let short = false;
+    try {
+      short = /(^|\.)t\.co$/i.test(new URL(raw).hostname);
+    } catch {
+      continue;
+    }
+    const url = await (short ? followShortLink(raw).catch(() => null) : Promise.resolve(raw));
+    if (url && ATS_HOST.test(url)) return { kind: "ats", url };
+  }
+  const email = tweet.extractedEmail ?? EMAIL.exec(tweet.text)?.[0];
+  const dmMethod = DM.test(tweet.text) || tweet.dmRequested ? "DM the author on X" : undefined;
+  return { kind: "outreach", email, dmMethod };
+}
+
+export type XSummary = { scanned: number; ats: string[]; outreach: string[]; skipped: number; accounts: number };
+export type XDiscoverDeps = {
+  files?: string[] | undefined;
+  watchlistFile?: string | undefined;
+  outreachFile?: string | undefined;
+  csvFile?: string | undefined;
+  now?: (() => Date) | undefined;
+  rate?: boolean | undefined;
+  jev?: JevClient | undefined;
+  /** Injected by tests; the real default writes the same Job shape discover uses. */
+  enqueue?: ((url: string) => Promise<boolean>) | undefined;
+  score?: ((tweet: CapturedTweet) => Promise<number>) | undefined;
+};
+
+function stubJob(url: string, source: string): Job {
+  const name = new URL(url).hostname.replace(/^www\./, "");
+  return {
+    id: jobId(canonicalUrl(url)), source, company: name, title: "Role from X discovery",
+    url: canonicalUrl(url), ats: atsFromUrl(url), locations: [], postedAt: null,
+    terms: [], sponsorship: "unknown", degrees: [], category: null,
+  };
+}
+
+export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
+  const at: string = (deps.now ?? (() => new Date()))().toISOString();
+  const files = deps.files ?? xImportFiles();
+  const seen = new Set<string>();
+  const summary: XSummary = { scanned: 0, ats: [], outreach: [], skipped: 0, accounts: 0 };
+  const queueEntries = loadQueue().entries;
+  const known = new Set(queueEntries.map((e) => jobId(e.job.url)));
+  const enqueue = deps.enqueue ?? (async (url: string) => {
+    const id = jobId(canonicalUrl(url));
+    if (known.has(id)) return false;
+    const entry = { ...entryFor(stubJob(url, "x-discover"), null, "from X discovery; not rated"), status: "queued" as const, statusReason: "from X discovery; not rated" };
+    mutateQueue((q) => { q.entries = [entry, ...q.entries.filter((e) => e.job.id !== id)]; });
+    return true;
+  });
+  for (const file of files) {
+    const tweets = loadXImport(file).tweets.map((t) => CapturedTweet.parse(t));
+    for (const tweet of tweets) {
+      const id = canonicalTweetUrl(tweet.tweetUrl);
+      if (seen.has(id)) { summary.skipped++; continue; }
+      seen.add(id);
+      summary.scanned++;
+      registerAccount(tweet, at, deps.watchlistFile);
+      const route = await routeTweet(tweet);
+      if (route.kind === "ats" && route.url) {
+        const ok = await enqueue(route.url);
+        if (ok) summary.ats.push(route.url);
+        else summary.skipped++;
+        continue;
+      }
+      const score = deps.score ? await deps.score(tweet)
+        : tweet.extractedEmail ? 0.7 : tweet.dmRequested ? 0.6 : 0.5;
+      mutateOutreach((list) => {
+        const i = list.entries.findIndex((e) => e.id === id);
+        const base: OutreachEntry = {
+          id, tweetUrl: id, founderHandle: tweet.authorHandle.replace(/^@/, ""), company: tweet.company,
+          email: route.email, dmMethod: route.dmMethod, roleSummary: tweet.text.slice(0, 500), score,
+          status: "new", discoveredAt: at, updatedAt: at,
+        };
+        if (i >= 0) list.entries[i] = { ...list.entries[i] as OutreachEntry, ...base, status: (list.entries[i] as OutreachEntry).status, discoveredAt: (list.entries[i] as OutreachEntry).discoveredAt };
+        else list.entries.push(base);
+      }, deps.outreachFile);
+      summary.outreach.push(id);
+    }
+  }
+  summary.accounts = loadWatchlist(deps.watchlistFile).accounts.length;
+  saveOutreachCsv(loadOutreach(deps.outreachFile).entries, deps.csvFile);
+  return summary;
+}
+
+/** Optional JEV scoring, used only when the caller asks for a rated pass. */
+export async function scoreTweetWithJev(jev: JevClient, tweet: CapturedTweet): Promise<number> {
+  const a = (await jev.decide({ text: tweet.text.slice(0, 4000) }, { hiring: noul("Is this an early-career software hiring post?", { true: "It offers an internship or entry-level software role", false: "It is not such an offer" }) }, "x-outreach")).hiring;
+  return a?.type === "noul" ? a.noul : 0;
+}

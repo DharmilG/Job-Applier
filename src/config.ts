@@ -31,6 +31,10 @@ export const PATHS = {
   /** Seed boards for India and APAC remote discovery. The real file is git-ignored. */
   companiesTarget: path.join(ROOT, "data", "companies-target.json"),
   companiesTargetExample: path.join(ROOT, "data", "companies-target.example.json"),
+  /** Assisted X discovery: private watchlist, outreach records and their CSV. */
+  xWatchlist: path.join(ROOT, "data", "x-watchlist.json"),
+  outreach: path.join(ROOT, "data", "outreach.json"),
+  outreachCsv: path.join(ROOT, "applications", "outreach.csv"),
   cache: path.join(ROOT, "data", "cache"),
   /** What every user's runs have taught the tool about sites. Shipped with the repository. */
   knowledgeShipped: path.join(ROOT, "knowledge", "sites.json"),

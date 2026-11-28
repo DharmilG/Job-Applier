@@ -37,6 +37,7 @@ import { askPassword } from "./accounts/ask.js";
 import { connect as connectGmail, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
+import { discoverX } from "./sources/xDiscover.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
 import { loadKnowledge, shareKnowledge } from "./knowledge/sites.js";
@@ -87,6 +88,18 @@ program
     console.log(`${summary.queued} queued (score ≥ ${DISCOVER.applyThreshold}), ${summary.belowThreshold} below threshold, ${summary.skippedByJev} skipped by JEV.`);
     console.log(`JEV: ${summary.jevCalls} calls, $${summary.jevCostUsd.toFixed(4)}.\n`);
     printTable(top);
+  });
+
+program
+  .command("x-discover")
+  .description("Route tweets captured by the @opencode/browse skill: ATS links to the queue, other hiring posts to outreach")
+  .option("--file <path>", "read one X import JSON instead of every data/imports/x-*.json")
+  .option("--no-rate", "deterministic pass with no decision model")
+  .option("--json")
+  .action(async (o: { file?: string; rate: boolean; json?: boolean }) => {
+    const summary = await discoverX({ files: o.file ? [o.file] : undefined, rate: o.rate });
+    if (o.json) return console.log(JSON.stringify(summary, null, 2));
+    console.log(`${summary.scanned} tweet(s): ${summary.ats.length} ATS link(s) queued, ${summary.outreach.length} outreach entry(s), ${summary.skipped} skipped. ${summary.accounts} watched account(s).`);
   });
 
 program
