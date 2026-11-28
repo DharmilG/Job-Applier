@@ -2,8 +2,9 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { writerBackend, writerModel, writerName } from "../src/config.js";
-import { apiCostUsd, codexArgs, codexPrompt } from "../src/answers/resolve.js";
+import { PATHS, writerBackend, writerModel, writerName } from "../src/config.js";
+import { apiCostUsd, askWriter, claimProblems, codexArgs, codexPrompt, opencodeArgs, parseOpenCodeOutput, stripThinking } from "../src/answers/resolve.js";
+import { loadProfile } from "../src/profile/schema.js";
 
 describe("how Claude is reached", () => {
   const saved = { key: process.env.ANTHROPIC_API_KEY, backend: process.env.WRITER_BACKEND };
@@ -192,5 +193,60 @@ describe("another writer, when the person names one", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe("OpenCode and human writers", () => {
+  const names = ["WRITER_BACKEND", "WRITER_MODEL", "WRITER_API_KEY"] as const;
+  const saved = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  afterEach(() => {
+    for (const n of names) {
+      if (saved[n] === undefined) delete process.env[n];
+      else process.env[n] = saved[n];
+    }
+  });
+
+  it("starts a headless run with the chosen model and no tools flag", () => {
+    process.env.WRITER_BACKEND = "opencode";
+    process.env.WRITER_MODEL = "opencode/hy4-flash-free";
+    expect(writerBackend()).toBe("opencode");
+    expect(writerName().billed).toBe(false);
+    expect(opencodeArgs(writerModel(), "jev-writer")).toEqual(["run", "--model", "opencode/hy4-flash-free", "--agent", "jev-writer", "--format", "json", "--archived"]);
+  });
+
+  it("reads the answer out of NDJSON event lines", () => {
+    const out = [
+      JSON.stringify({ type: "step_start", part: { type: "step-start" } }),
+      JSON.stringify({ type: "text", part: { type: "text", text: '{"verdict":"ready"' } }),
+      JSON.stringify({ type: "text", part: { type: "text", text: '"answers":[]}' } }),
+      JSON.stringify({ type: "step_finish", part: { type: "step-finish", cost: 0 } }),
+    ].join("\n");
+    expect(parseOpenCodeOutput(out)).toBe('{"verdict":"ready"\n"answers":[]}');
+  });
+
+  it("strips reasoning tags a local model left in its answer", () => {
+    expect(stripThinking('<think>hidden</think>{"verdict":"ready"}')).toBe('{"verdict":"ready"}');
+    expect(stripThinking("plain answer")).toBe("plain answer");
+  });
+
+  it("accepts a human writer without starting a process", async () => {
+    process.env.WRITER_BACKEND = "human";
+    expect(writerBackend()).toBe("human");
+    expect(writerName().name).toBe("You");
+    await expect(askWriter("the form", "the rules")).rejects.toThrow(/no writer is configured/);
+  });
+});
+
+describe("claims in a written answer", () => {
+  it("holds an answer that names a number or company the profile does not have", () => {
+    const profile = loadProfile(PATHS.profileExample);
+    const open = [{ selector: "f1", label: "Why this role?", kind: "textarea", question: "", hint: "", required: false, maxLength: null, options: [], why: "needs writing" }];
+    const bad = {
+      verdict: "ready" as const, reason: "",
+      answers: [{ selector: "f1", value: "I built ZetaCorp in 47 weeks at the company.", reusable: false }],
+    };
+    expect(claimProblems(bad, profile, null, open).problems.length).toBeGreaterThan(0);
+    const good = { ...bad, answers: [{ selector: "f1", value: "I worked on the projects in my profile.", reusable: false }] };
+    expect(claimProblems(good, profile, null, open).problems).toEqual([]);
   });
 });

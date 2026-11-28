@@ -51,6 +51,9 @@ import { buildReport } from "./report/data.js";
 import { reportPage } from "./report/page.js";
 import { startReportServer } from "./report/server.js";
 import { endIfAbandoned, noteApplied, pipeline, reconcile, recordApplied, resolvePage, resume, submitAndRecord, sweep, takeJobs } from "./run/pipeline.js";
+import { resolveOffline } from "./browser/formRunner.js";
+import { loadWriterInbox } from "./answers/writerInbox.js";
+import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releaseDecision, releaseWriter, withGpu } from "./util/gpuSlot.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
 
@@ -100,7 +103,7 @@ program
 
 // ------------------------------------------------------------------- apply
 
-type ApplyOptions = { count: number; dry?: boolean; submit?: boolean; fresh?: boolean; json?: boolean; tailor?: boolean; cover?: boolean; plain?: boolean; resubmit?: boolean };
+type ApplyOptions = { count: number; dry?: boolean; submit?: boolean; hold?: boolean; fresh?: boolean; json?: boolean; tailor?: boolean; cover?: boolean; plain?: boolean; resubmit?: boolean; phase?: "fill" | "submit" };
 
 /** Takes the browser for a command that drives it, tidies what an interrupted run left, and gives the lock back when the work ends. */
 async function inRun<T>(command: string, work: () => Promise<T>): Promise<T> {
@@ -154,12 +157,14 @@ program
   .description("Fill each form, answer what is open, walk its pages, check every answer, and with --submit send every form that is ready. An id can also be a posting's link on Greenhouse, Lever, Ashby or Workday")
   .option("--count <n>", "with no ids: take this many jobs from the top of the queue", int, 1)
   .option("--submit", "send each form the moment it is ready. Without it, ready forms are left open in the window")
+  .option("--hold", "fill and hold every ready form, even in an auto-approve run")
   .option("--dry", "a rehearsal: record nothing, send nothing, close the tabs")
   .option("--fresh", "ignore the answer memory and ask Claude again")
   .option("--tailor", "write a resume for each job from your profile and attach that one instead of your file")
   .option("--cover", "also write a cover letter for a form that has a box for one, as a file or as text")
   .option("--plain", "the profile's own resume and no cover letter, whatever the profile says")
   .option("--resubmit", "let a job you already applied to be filled and sent again. Never needed in normal use")
+  .option("--phase <phase>", "run one phase only: fill (save open questions), or submit (reuse an offline resolution)")
   .option("--json")
   .action(async (given: string[], o: ApplyOptions) => {
     documentsFromOptions(o);
@@ -169,10 +174,13 @@ program
       if (given.length && !ids.length) return;
       const entries = takeJobs(ids, { count: o.count, dry: !!o.dry, resubmit: !!o.resubmit });
       if (given.length && !entries.length) return;
-      const { reports, sent } = await pipeline(entries, { submit: !!o.submit, dry: !!o.dry, fresh: !!o.fresh, quiet: !!o.json, waitAtSignIn: given.length > 0 });
+      const phase = o.phase;
+      if (phase && phase !== "fill" && phase !== "submit") throw new Error(`Unknown phase ${phase}. Use fill or submit.`);
+      const { reports, sent } = await pipeline(entries, { submit: !!o.submit && !o.hold, dry: !!o.dry, fresh: !!o.fresh, quiet: !!o.json, phase, waitAtSignIn: given.length > 0 });
       if (o.json) console.log(JSON.stringify(reports, null, 2));
       if (!o.dry) {
-        await noteApplied(sent);
+        // The sheet notes are a writer call: with two local models it would need another GPU swap.
+        if (!bothLocal()) await noteApplied(sent);
         const done = new Map(loadQueue().entries.map((e) => [e.job.id, e]));
         const count = (...statuses: string[]) => reports.filter((r) => statuses.includes(done.get(r.jobId)?.status ?? "")).length;
         console.log(`\n${count("applied")} applied, ${count("needs_review", "blocked", "login_required")} left for you, ${count("skipped", "failed")} skipped, ${count("in_progress")} filled and waiting for submit`);
@@ -234,7 +242,7 @@ program
     clearStop();
     if (!dry) {
       saveDaily(summary);
-      await noteApplied(sent);
+      if (!bothLocal()) await noteApplied(sent);
     }
     console.log(o.json ? JSON.stringify(summary, null, 2) : `\n${formatDaily(summary)}`);
     if (!dry && !o.json) console.log(whereTheRecordIs());
@@ -346,11 +354,22 @@ program
   });
 
 program
-  .command("resolve <ids...>")
-  .description("Answer what is still open on filled forms: from the answer memory, or by Claude. The answers are written in and read back")
-  .option("--fresh", "ignore the answer memory and ask Claude again")
-  .action(async (ids: string[], o: { fresh?: boolean }) => {
+  .command("resolve [ids...]")
+  .description("Answer what is still open on filled forms: from the answer memory, or by the writer. The answers are written in and read back")
+  .option("--fresh", "ignore the answer memory and ask the writer again")
+  .option("--pending", "resolve the open questions saved by apply --phase fill, with no browser")
+  .action(async (ids: string[], o: { fresh?: boolean; pending?: boolean }) => {
     const profile = loadProfile();
+    if (o.pending) {
+      const pending = loadWriterInbox().entries;
+      if (!pending.length) return console.log("No open questions are waiting. Run apply --phase fill first.");
+      for (const p of pending) {
+        const entry = loadQueue().entries.find((e) => e.job.id === p.jobId) ?? null;
+        const report = await withGpu("writer", () => resolveOffline(profile, entry, p.jobId));
+        printFill(report);
+      }
+      return;
+    }
     const jev = new JevClient();
     const q = loadQueue();
     const writer = limiter(RUN.writerConcurrency);
@@ -430,13 +449,46 @@ program
   .description("browser reset: clear the cookies, cache and site data of the tool's own Chrome. This signs it out of every site. Use it only when a site misbehaves")
   .option("--yes", "do it without asking")
   .action(async (action: string, o: { yes?: boolean }) => {
-    if (action !== "reset") return console.log("The only action is: browser reset");
+    if (action === "close") {
+      await closeRunnerChrome();
+      return console.log("Closed the tool's Chrome window so a local writer can use the GPU.");
+    }
+    if (action !== "reset") return console.log("The actions are: browser reset, browser close");
     if (!o.yes) return console.log("This clears every cookie and sign-in in the tool's own Chrome (your everyday browser is not touched). To go ahead: npx jev browser reset --yes");
     await inRun("browser reset", async () => {
       if (Object.keys(loadSession()).length) return console.log("Forms are still open in the tool's window. Finish or close them first (npx jev resume, npx jev close <id>).");
       await clearBrowsingData();
       console.log("Cleared the cookies, cache and site data of the tool's Chrome.");
     });
+  });
+
+program
+  .command("gpu <action> [pid]")
+  .description("Track the local decision server's PID and inspect the single-GPU handover. track <pid> | status | release")
+  .action(async (action: string, pid?: string) => {
+    if (action === "track") {
+      const n = Number.parseInt(pid ?? "", 10);
+      if (!Number.isFinite(n) || n <= 0) return console.log("Give the PID of the running llama-server: npx jev gpu track 1234");
+      rememberDecisionPid(n);
+      return console.log(`Tracked decision server ${n}.`);
+    }
+    if (action === "status") {
+      const state = loadGpuState();
+      return console.log(JSON.stringify({
+        decisionPid: state.decisionPid,
+        localDecision: process.env.JEV_PROVIDER === "local",
+        localWriter: (process.env.WRITER_BACKEND ?? "").toLowerCase() === "openai",
+        bothLocal: bothLocal(),
+        note: "Both local means phases swap models; otherwise Kev stays loaded.",
+      }, null, 2));
+    }
+    if (action === "release") {
+      await releaseWriter();
+      await releaseDecision();
+      await closeRunnerChrome();
+      return console.log("Unloaded the local writer and decision server and closed the runner's Chrome.");
+    }
+    console.log("The actions are: gpu track <pid>, gpu status, gpu release");
   });
 
 // ------------------------------------------------------ forms left for you

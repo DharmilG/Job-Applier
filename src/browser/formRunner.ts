@@ -6,7 +6,7 @@
  * Nothing here sends an application: that is submit.ts.
  */
 import path from "node:path";
-import { BROWSER, FORM, jevMaxOptions, MEMORY, RUN } from "../config.js";
+import { BROWSER, FORM, jevMaxOptions, MEMORY, RUN, writerBackend } from "../config.js";
 import { isApplicationForm, type DumpedField, type FieldsDump, type FillPlan } from "../forms/fields.js";
 import { gateAnswer, hasChoosableOptions, mapForm } from "../forms/mapForm.js";
 import { decidePageState } from "../forms/pageState.js";
@@ -15,6 +15,8 @@ import { applyUrlFor, greenhouseFallbackUrl, type Job } from "../jobs/normalize.
 import type { Profile } from "../profile/schema.js";
 import { loadMemory, recallExact, recallForm, recallSameFields, recallSimilar, remember, saveMemory, type Recalled } from "../answers/memory.js";
 import { contextFingerprint, resolveOpenFields, type OpenField, type Resolution } from "../answers/resolve.js";
+import { openFieldsOf, putPending, removePending } from "../answers/writerInbox.js";
+import { shouldDeferRecall } from "../util/gpuSlot.js";
 import type { QueueEntry } from "../jobs/queue.js";
 import { closeTab, ensureBrowser, newTab, Page, sleep } from "./cdp.js";
 import { candidateOptions, closestOptions, readDropdownOptions } from "./dropdowns.js";
@@ -496,7 +498,11 @@ export async function resolveJob(profile: Profile, entry: QueueEntry | null, job
     const sameForm = mem && !turnedDown.size ? recallForm(mem, memoryKey, fingerprint, openFields) : null;
     let recalled = new Map<string, Recalled>();
     let resolution: Resolution;
-    if (sameForm) {
+    if (r.offlineResolution && r.resolution) {
+      // Resolved in a separate phase away from the page. Re-apply and read back now; do not ask again.
+      resolution = r.resolution;
+      removePending(jobId);
+    } else if (sameForm) {
       resolution = sameForm;
       recalled = new Map(sameForm.answers.map((a) => [a.selector, { value: a.value, reusable: a.reusable, source: "same form", from: company }]));
     } else {
@@ -504,7 +510,7 @@ export async function resolveJob(profile: Profile, entry: QueueEntry | null, job
         recalled = recallSameFields(mem, memoryKey, fingerprint, askMemory);
         for (const [selector, hit] of recallExact(mem, fingerprint, company, askMemory.filter((f) => !recalled.has(f.selector)))) recalled.set(selector, hit);
         const rest = askMemory.filter((f) => !recalled.has(f.selector));
-        if (opts.jev && rest.length) {
+        if (opts.jev && rest.length && !shouldDeferRecall()) {
           // A question worded another way: JEV says whether it is the same question. If it cannot be asked, Claude answers as before.
           const similar = await recallSimilar(opts.jev, mem, fingerprint, company, rest, `same-question:${jobId}`).catch(() => new Map<string, Recalled>());
           for (const [selector, hit] of similar) recalled.set(selector, hit);
@@ -590,6 +596,57 @@ export async function resolveJob(profile: Profile, entry: QueueEntry | null, job
   } finally {
     page.close();
   }
+}
+
+/**
+ * A phased resolve: collect the open fields from the saved plan and report, save them for the
+ * dashboard, and, when a writer is configured, write its answers to the report without a tab.
+ * Nothing is applied to a page here: the submit phase re-applies and reads every value back.
+ */
+export async function resolveOffline(profile: Profile, entry: QueueEntry | null, jobId: string, opts: { write?: boolean } = {}): Promise<FillReport> {
+  const r = loadReport(jobId);
+  if (r.state !== "filled") return r;
+  const { plan } = loadPlan(jobId);
+  const open = new Map<string, OpenField>();
+  const add = (selector: string, why: string, options: string[] = []) => {
+    const p = plan.fields.find((f) => f.selector === selector);
+    if (p && !open.has(selector)) open.set(selector, { selector, kind: p.kind, label: p.label, question: "", hint: p.note ?? "", required: p.required, maxLength: null, options, why });
+  };
+  for (const x of plan.drafts) add(x.selector, `needs writing (${x.intent})`);
+  for (const x of plan.reviews) add(x.selector, x.why, x.options);
+  for (const x of [...r.failed, ...(r.leftBlank ?? [])]) if (plan.fields.find((f) => f.selector === x.selector)?.kind !== "file") add(x.selector, x.why);
+  for (const label of r.missingRequired) {
+    const p = plan.fields.find((f) => f.label === label);
+    if (p) add(p.selector, "required and still empty");
+  }
+  const openFields = [...open.values()];
+  const filled = plan.fields.filter((f) => f.value !== null).map((f) => ({ label: f.label, value: f.value as string }));
+  if (!openFields.length) {
+    removePending(jobId);
+    return saveReport({ ...r, offlineResolution: true, ready: isReady(r) });
+  }
+  putPending({
+    version: 1, jobId, company: r.company, title: r.title, url: r.url, page: r.page,
+    open: openFieldsOf(openFields), filled, at: new Date().toISOString(),
+  });
+  if (opts.write === false) {
+    return saveReport({ ...r, ready: false, reason: r.reason ?? "open questions saved for the resolve phase" });
+  }
+  let resolution: Resolution;
+  if (writerBackend() === "human") {
+    resolution = { verdict: "needs_review", reason: "no writer is configured: answer these in /report", answers: [] };
+  } else {
+    try {
+      resolution = await resolveOpenFields(profile, entry, filled, openFields);
+    } catch (err) {
+      resolution = { verdict: "needs_review", reason: `writer: ${err instanceof Error ? err.message : String(err)}`, answers: [] };
+    }
+  }
+  return saveReport({
+    ...r, resolution, offlineResolution: true,
+    ready: false,
+    reason: resolution.verdict === "ready" ? r.reason : resolution.reason || r.reason,
+  });
 }
 
 /** Writes extra values (Claude's drafts and review decisions) into a form that fill already opened. */

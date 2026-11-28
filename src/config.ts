@@ -26,6 +26,8 @@ export const PATHS = {
   applied: path.join(ROOT, "applications", "applied.csv"),
   /** Answers the writer has given before, kept so the same question is not paid for twice. */
   memory: path.join(ROOT, "data", "memory.json"),
+  /** Open questions saved by a phased fill, resolved in a later phase. */
+  writerInbox: path.join(ROOT, "data", "writer-inbox.json"),
   cache: path.join(ROOT, "data", "cache"),
   /** What every user's runs have taught the tool about sites. Shipped with the repository. */
   knowledgeShipped: path.join(ROOT, "knowledge", "sites.json"),
@@ -67,6 +69,9 @@ export const PATHS = {
   /** Short locks around read-modify-write of the records, and the lock a browser run holds. */
   locks: path.join(ROOT, "data", "runs", "locks"),
   runLock: path.join(ROOT, "data", "runs", "run.lock"),
+  /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
+  gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
+  chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),
   jevUsage: path.join(ROOT, "data", "runs", "jev-usage.jsonl"),
   writerUsage: path.join(ROOT, "data", "runs", "writer-usage.jsonl"),
   imports: path.join(ROOT, "data", "imports"),
@@ -418,7 +423,11 @@ export const WRITER = {
    * Gemini's compatible endpoint, or a model on this machine. WRITER_BASE_URL in .env replaces the
    * address, and WRITER_MODEL names the model; there is no default one.
    */
-  openai: { baseUrl: "https://api.openai.com/v1" },
+  openai: { baseUrl: "https://api.openai.com/v1", noThinkSuffix: "/no_think" },
+  /** OpenCode headless: the free opencode/hy4-flash-free model by default, with a no-tools agent. */
+  opencode: { command: "opencode", model: "opencode/hy4-flash-free", agent: "jev-writer" },
+  /** No model at all: open questions go to the dashboard and the job waits for the person. */
+  human: { model: "human" },
 } as const;
 
 /** Tailored resumes and cover letters, written per job from the profile and rendered to PDF by the runner's Chrome. */
@@ -639,14 +648,15 @@ export const jevMaxOptions = (): number => (jevLocal() ? JEV_LOCAL.maxOptionsFor
 export const jevMaxDescriptionChars = (): number => (jevLocal() ? JEV_LOCAL.maxDescriptionChars : JEV.maxDescriptionChars);
 export const jevTimeoutMs = (): number => (jevLocal() ? JEV_LOCAL.timeoutMs : JEV.timeoutMs);
 
-export type WriterBackend = "claude-code" | "api" | "codex" | "openai";
-const WRITER_BACKENDS: readonly WriterBackend[] = ["claude-code", "api", "codex", "openai"];
+export type WriterBackend = "claude-code" | "api" | "codex" | "openai" | "opencode" | "human";
+const WRITER_BACKENDS: readonly WriterBackend[] = ["claude-code", "api", "codex", "openai", "opencode", "human"];
 
 /**
  * Who writes. Claude Code runs headless on the person's own subscription and is the default. With
  * ANTHROPIC_API_KEY in .env the Claude API is called directly and billed to that key.
  * WRITER_BACKEND in .env picks one on purpose: "claude-code", "api" (the Claude API), "codex" (the
- * Codex CLI on a ChatGPT plan) or "openai" (any service that speaks OpenAI's chat completions).
+ * Codex CLI on a ChatGPT plan), "openai" (any service that speaks OpenAI's chat completions),
+ * "opencode" (a headless OpenCode model with no tools) or "human" (no model at all).
  * A name that is none of these is a mistake in .env, and is said so instead of guessed around.
  */
 export function writerBackend(): WriterBackend {
@@ -663,6 +673,8 @@ export function writerModel(backend: WriterBackend = writerBackend()): string {
   const asked = (process.env.WRITER_MODEL ?? "").trim();
   if (asked) return asked;
   if (backend === "codex") return WRITER.codex.model;
+  if (backend === "opencode") return WRITER.opencode.model;
+  if (backend === "human") return WRITER.human.model;
   if (backend === "openai") throw new Error("WRITER_BACKEND=openai needs WRITER_MODEL in .env: the name of the model at that service.");
   return WRITER.model;
 }
@@ -677,6 +689,8 @@ export function writerName(backend: WriterBackend = writerBackend()): { name: st
   if (backend === "api") return { name: "Claude", how: "the Claude API, billed to your key", billed: true };
   if (backend === "codex") return { name: "Codex", how: "Codex on your ChatGPT plan", billed: false };
   if (backend === "openai") return { name: "The writer", how: `${(process.env.WRITER_MODEL ?? "").trim() || "a model"} at ${writerApi().baseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "")}, billed to your key`, billed: true };
+  if (backend === "opencode") return { name: "OpenCode", how: `headless ${writerModel(backend)} with no tools`, billed: false };
+  if (backend === "human") return { name: "You", how: "open questions wait in the dashboard", billed: false };
   return { name: "Claude", how: "Claude Code on your subscription", billed: false };
 }
 
@@ -746,7 +760,7 @@ export const RUN = {
   nextRetries: 2,
   /** Longest one form may take to open and fill. A page that never settles is recorded as blocked instead of holding up the run. */
   fillTimeoutMs: 180_000,
-  /** Forms handed to the writer at once. */
-  writerConcurrency: 3,
+  /** Forms handed to the writer at once. Lower it to 1 when a local writer shares the GPU (JEV_WRITER_CONCURRENCY). */
+  writerConcurrency: envCount("JEV_WRITER_CONCURRENCY", 3),
   hostGapMs: 1_000,
 } as const;

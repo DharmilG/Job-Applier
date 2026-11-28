@@ -9,7 +9,7 @@ import { ACCOUNTS, RUN } from "../config.js";
 import { accountGate, adapterFor, capabilityFor } from "../accounts/capability.js";
 import { signedInNow } from "../accounts/gate.js";
 import { ensureBrowser, sleep } from "../browser/cdp.js";
-import { fillJob, nextPage, resolveJob, shouldAdvance } from "../browser/formRunner.js";
+import { fillJob, nextPage, resolveJob, resolveOffline, shouldAdvance } from "../browser/formRunner.js";
 import { blockedReport, loadReport, saveReport, type FillReport } from "../browser/report.js";
 import { closeJobTab, hasOpenTab, loadSession, mutateSession, pageFor } from "../browser/session.js";
 import { checkJob, submitJob, watchForConfirmation } from "../browser/submit.js";
@@ -24,11 +24,18 @@ import { learn, loadKnowledge } from "../knowledge/sites.js";
 import { loadRows, saveRows, takeHomeCell, upsertEntry } from "../log/csv.js";
 import { loadProfile, type Profile } from "../profile/schema.js";
 import { limiter, paced, spacer } from "../util/pace.js";
+import { withGpu } from "../util/gpuSlot.js";
 import { outcomeOf } from "./outcome.js";
 import { documentPolicy, tailorJob } from "../documents/tailor.js";
 import { printFill } from "./print.js";
 
-export type RunOptions = { submit: boolean; dry: boolean; fresh: boolean; quiet: boolean; fillOnly?: boolean; /** The person named these jobs and is there: a sign-in only they can do is waited for. */ waitAtSignIn?: boolean };
+export type RunOptions = {
+  submit: boolean; dry: boolean; fresh: boolean; quiet: boolean; fillOnly?: boolean;
+  /** A phased run stops after the fill, reuses an offline resolution on submit, or sends a ready form. */
+  phase?: "fill" | "submit" | undefined;
+  /** The person named these jobs and is there: a sign-in only they can do is waited for. */
+  waitAtSignIn?: boolean;
+};
 
 const asJob = (e: QueueEntry) => e.job as unknown as Job;
 /** The profile as this one job sees it: with the answers the person gave for this job's own questions. */
@@ -550,17 +557,34 @@ export async function pipeline(entries: QueueEntry[], o: RunOptions): Promise<{ 
   const prefetch = (i: number) => {
     const next = entries[i + 1];
     const policy = documentPolicy();
-    if (!next || !(policy.resume || policy.cover) || o.dry) return;
+    // A tailored document is a writer call: never prefetch it while a local decision model owns the GPU.
+    if (!next || !(policy.resume || policy.cover) || o.dry || o.phase === "fill") return;
     tailorJob(profile, next, { cover: policy.cover }).catch(() => undefined);
   };
   await paced(entries, (e) => hostOf(applyUrlFor(asJob(e))), async (e) => {
     prefetch(entries.indexOf(e));
-    let first = await fillOnce(jev, profile, e, o.dry);
+    let prior: FillReport | null = null;
+    if (o.phase === "submit") {
+      try {
+        prior = loadReport(e.job.id);
+      } catch {
+        prior = null;
+      }
+    }
+    let first = await withGpu("decision", () => fillOnce(jev, profile, e, o.dry));
+    // A resolution written in the resolve phase survives a fresh fill of the same form.
+    if (prior?.offlineResolution && prior.resolution) first = saveReport({ ...first, resolution: prior.resolution, offlineResolution: true });
     // Signed in by the person, the form is opened again and filled.
     if (o.waitAtSignIn && (await waitedAtSignIn(e, first))) first = await fillOnce(jev, profile, e, o.dry);
     reports[entries.indexOf(e)] = first;
     const rest = (async () => {
-      const r = o.fillOnly ? first : await writer(() => walk(jev, profile, e, first, o));
+      if (o.fillOnly || o.phase === "fill") {
+        const r = await resolveOffline(profile, e, e.job.id, { write: false });
+        reports[entries.indexOf(e)] = r;
+        await finish(e, r);
+        return;
+      }
+      const r = await withGpu("writer", () => writer(() => walk(jev, profile, e, first, o)));
       if (RUN.fillAttempts > 1 && worthAnotherGo(r)) again.push(e);
       else await finish(e, r);
     })().catch((err) => console.log(`${e.job.id}  ${err instanceof Error ? err.message : String(err)}`));

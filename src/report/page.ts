@@ -100,7 +100,7 @@ ${embedded}
         j.items.map((x, n) => '<p class="q">' + esc(x.question) + "</p>" + (x.kind !== "ask" ? '<p class="note warn">' + esc(x.note) + "</p>" :
           (x.options.length ? '<select data-q="' + n + '"><option value="">Choose</option>' + x.options.map((o) => "<option>" + esc(o) + "</option>").join("") + "</select>" : '<textarea data-q="' + n + '" placeholder="Your answer, in your own words"></textarea>') +
           '<p class="note"><label><input type="checkbox" data-keep="' + n + '"> Remember for future applications</label></p>')).join("") +
-        (ask.length ? '<button class="btn" data-answer="' + esc(j.id) + '">Save for next run</button><span class="saved" id="saved-' + esc(j.id) + '"></span><p class="note">Nothing is sent now. The job goes back in the queue, and your next /apply or daily run fills it with this answer.</p>' : "") + "</div>");
+        (ask.length ? '<button class="btn" data-answer="' + esc(j.id) + '">Save for next run</button>' + (j.open ? '<button class="btn quiet" data-write="' + esc(j.id) + '">Write into the open form</button>' : "") + '<span class="saved" id="saved-' + esc(j.id) + '"></span><p class="note">Nothing is sent now. If the form is closed, the answer is saved for your next /apply run.</p>' : "") + "</div>");
     }
     if (needs.waiting.length) out.push("<h2>Forms open and waiting for you</h2>");
     for (const w of needs.waiting) out.push('<div class="item"><h4>' + esc(w.company) + ": " + esc(w.todo) + '</h4><p class="note">' + esc(w.title) + "</p><p>" + esc(w.reason) + "</p>" +
@@ -200,6 +200,15 @@ ${embedded}
     const th = t.closest("[data-sort]"); if (th) { if (sortKey === th.dataset.sort) sortDir = -sortDir; else { sortKey = th.dataset.sort; sortDir = 1; } render(); return; }
     const show = t.closest("[data-show]"); if (show) { const r = await post("/api/show", { id: show.dataset.show }); const ok = r.ok && (await r.json()).ok; show.textContent = ok ? "It is in front now" : "Its window is closed"; return; }
     const set = t.closest("[data-set]"); if (set) { await act("/api/status", { id: set.dataset.set, status: set.dataset.to, was: "submission_unknown" }); return; }
+    const live = t.closest("[data-write]");
+    if (live) {
+      const box = live.closest("[data-job]");
+      const job = needs.questions.find((j) => j.id === live.dataset.write);
+      const answers = [...box.querySelectorAll("[data-q]")].map((el) => ({ question: job.items[Number(el.dataset.q)].question, answer: el.value.trim() })).filter((a) => a.answer);
+      if (!answers.length) { document.getElementById("saved-" + job.id).textContent = "type an answer first"; return; }
+      await act("/api/write", { id: job.id, answers }, "saved-" + job.id);
+      return;
+    }
     const ans = t.closest("[data-answer]");
     if (ans) {
       const box = ans.closest("[data-job]");

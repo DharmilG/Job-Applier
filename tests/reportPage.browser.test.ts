@@ -27,6 +27,7 @@ const needs: Needs = {
       title: "Backend Intern",
       link: "https://jobs.example.com/acme/1",
       reason: "empty: Which team interests you most?",
+      open: false,
       items: [
         { question: "Which team interests you most?", kind: "ask", options: ["Payments", "Platform"], canRemember: true, note: "" },
         { question: "Are you legally authorized to work in the United States?", kind: "profile", options: [], canRemember: false, note: "Your profile does not say this for the job's country." },

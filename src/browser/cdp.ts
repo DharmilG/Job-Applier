@@ -6,8 +6,9 @@
  */
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { BROWSER, childEnv } from "../config.js";
+import { BROWSER, childEnv, PATHS } from "../config.js";
 import { safeUrl } from "../util/redact.js";
+import { writeAtomic } from "../util/store.js";
 
 export type Target = { id: string; type: string; url: string; title: string; webSocketDebuggerUrl: string };
 
@@ -45,6 +46,8 @@ export async function ensureBrowser(): Promise<void> {
     ],
     { detached: true, stdio: "ignore", env: childEnv() },
   );
+  // The GPU slot needs to close this window before a local writer loads.
+  if (child.pid) writeAtomic(PATHS.chromePid, String(child.pid));
   child.unref();
   for (let i = 0; i < 60; i++) {
     if (await listTargets()) return;

@@ -193,6 +193,8 @@ never picks one for you.
 | `api` (also chosen when `ANTHROPIC_API_KEY` is set) | Claude, through the Claude API | `ANTHROPIC_API_KEY` | That key |
 | `codex` | The Codex CLI, headless | Codex installed and signed in (`codex` once) | Your ChatGPT plan |
 | `openai` | Any service that speaks OpenAI's chat completions | `WRITER_MODEL`, and `WRITER_BASE_URL` and `WRITER_API_KEY` as the service wants | That key, or nothing for a model on your machine |
+| `opencode` | A headless OpenCode model, `opencode/hy4-flash-free` by default | OpenCode installed; a no-tools agent is created in the empty writer folder | The free model, or your OpenCode plan |
+| `human` | No model at all: open questions wait in `/report` | Nothing | Nothing |
 
 Examples for `openai`:
 
@@ -216,12 +218,47 @@ WRITER_MODEL=<a model you pulled>
 
 `WRITER_MODEL` also replaces the default model for Claude and for Codex.
 
+```
+# Headless OpenCode, no tools, no key needed for a free model
+WRITER_BACKEND=opencode
+WRITER_MODEL=opencode/hy4-flash-free
+
+# No writer at all: answer the open questions in /report
+WRITER_BACKEND=human
+```
+
 What stays the same with every writer: it is given your facts, the posting
 and the open fields, and no tools. An API is offered none. Codex has no such
 switch, so the tool starts it with its shell and web search off, your Codex
 config and MCP servers left out, in a read-only sandbox in an empty folder.
-Every answer is still checked against your profile and read back from the
-page before a form is sent.
+OpenCode has no switch either, so the tool starts it with a shipped agent whose
+permissions deny every tool, in the same empty folder. Every answer is still
+checked against your profile and read back from the page before a form is
+sent. A number, tool or company the profile does not name holds the form for
+you, whoever wrote it.
+
+### One GPU, two local models
+
+If both the decision model (`JEV_PROVIDER=local`) and the writer
+(`WRITER_BACKEND=openai` on a loopback address) live on this machine, they
+cannot be in VRAM together. Run them in phases:
+
+```powershell
+npx jev apply --phase fill --count 5
+npx jev resolve --pending
+npx jev apply --phase submit --submit
+```
+
+The fill phase saves open questions to `data/writer-inbox.json` and stops. The
+resolve phase closes the runner's Chrome, unloads the decision server and asks
+the writer, with no browser open. The submit phase unloads the writer, reopens
+the forms and reads every answer back before it sends. Track the decision
+server's PID with `npx jev gpu track <pid>` so it can be stopped at handover;
+`npx jev gpu status` and `npx jev gpu release` help when you switch models by
+hand. Set `JEV_WRITER_CONCURRENCY=1` in `.env` for this setup.
+
+When the writer is remote (`opencode`, `codex`, `claude-code`, `api`) or
+`human`, no swap happens: the local decision model stays loaded.
 
 Two things to know before you switch:
 

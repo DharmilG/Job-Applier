@@ -17,6 +17,7 @@ import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run
 import { currentRun, withStore, writeAtomic } from "../util/store.js";
 import { buildReport, StatusChange } from "./data.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
+import { writeBackAnswers } from "../browser/writeBack.js";
 import { reportPage } from "./page.js";
 
 /** Applies one change from the page: the queue entry and the record row both move. A job a live run is working on is refused. */
@@ -100,6 +101,7 @@ export function hasToken(req: Pick<IncomingMessage, "headers">, token: string): 
 }
 
 const Answers = z.object({ id: z.string().min(1).max(64), answers: z.array(z.object({ question: z.string().min(1).max(700), answer: z.string().min(1).max(4000), remember: z.boolean().default(false) })).min(1).max(30) });
+const LiveAnswers = z.object({ id: z.string().min(1).max(64), answers: z.array(z.object({ question: z.string().min(1).max(700), answer: z.string().min(1).max(4000) })).min(1).max(30) });
 const Show = z.object({ id: z.string().min(1).max(64) });
 const Schedule = z.object({ on: z.boolean(), at: z.string().max(5).optional() });
 const MailAnswer = z.object({ id: z.string().min(1).max(128), jobId: z.string().max(64).optional(), kind: ReplyKind.optional() });
@@ -141,6 +143,16 @@ export function startReportServer(port: number = REPORT.port): Promise<string> {
         const saved = saveAnswers(p.data.id, p.data.answers);
         console.log(`${saved.company} | ${saved.title} → answered, back in the queue${saved.kept ? ` (${saved.kept} kept for other forms)` : ""}`);
         return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/write") {
+        const p = LiveAnswers.safeParse(body);
+        if (!p.success) return bad(p.error);
+        const live = await writeBackAnswers(p.data.id, p.data.answers);
+        if (live.written) return json(res, { ok: true, via: "live" });
+        // A closed tab is normal after a phased run: save the answer and let the next apply fill it.
+        const saved = saveAnswers(p.data.id, p.data.answers.map((a) => ({ ...a, remember: false })));
+        console.log(`${saved.company} | ${saved.title} → answer queued (${live.failed[0] ?? "form not open"})`);
+        return json(res, { ok: true, via: "queue" });
       }
       if (url.pathname === "/api/show") {
         const p = Show.safeParse(body);

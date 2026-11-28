@@ -7,7 +7,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { childEnv, DOCUMENTS, PATHS, WRITER, writerApi, writerBackend, writerModel } from "../config.js";
@@ -148,6 +148,8 @@ type Envelope = { result?: string; is_error?: boolean; total_cost_usd?: number; 
 export function writerLabel(): string {
   const backend = writerBackend();
   if (backend === "codex") return `codex:${writerModel(backend) || "default"}`;
+  if (backend === "opencode") return `opencode:${writerModel(backend)}`;
+  if (backend === "human") return "human";
   if (backend === "openai") return `openai:${writerModel(backend)}`;
   return writerModel(backend);
 }
@@ -243,29 +245,48 @@ const ChatReply = z.object({
   usage: z.object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional(), cost: z.number().optional() }).optional(),
 });
 
+/** Reasoning tags a model may leave in its answer are removed before the reply is parsed. */
+export function stripThinking(text: string): string {
+  return text.replace(/<think[\s\S]*?<\/think>/gi, "").replace(/<\/?think\s*>/gi, "").trim();
+}
+
+const isLoopback = (baseUrl: string) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(baseUrl);
+
 /** Any service that speaks OpenAI's chat completions, at WRITER_BASE_URL, billed to WRITER_API_KEY. The model has no tools: none are offered. */
 async function callOpenAi(prompt: string, system: string, meta: { purpose: WriterCall["purpose"]; jobId: string }): Promise<string> {
   const { baseUrl, key } = writerApi();
   if (key) registerSecret(key); // a key of any shape, so nothing the tool prints can carry it
-  const started = Date.now();
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ model: writerModel("openai"), messages: [{ role: "system", content: system }, { role: "user", content: prompt }] }),
-    signal: AbortSignal.timeout(WRITER.timeoutMs),
-  });
-  const body: unknown = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    // The error body never carries the key; the message is enough and nothing else is shown.
-    const error = typeof body === "object" && body && "error" in body ? (body as { error?: unknown }).error : undefined;
-    const message = typeof error === "string" ? error : typeof error === "object" && error ? String((error as { message?: unknown }).message ?? "") : "";
-    throw new Error(`the writer's API answered ${res.status}${message ? `: ${message.slice(0, 200)}` : ""}`);
-  }
-  const reply = ChatReply.parse(body);
-  const text = reply.choices[0]?.message.content ?? "";
-  if (!text) throw new Error("the writer's API returned no text");
-  recordWriterCall({ result: text, usage: { input_tokens: reply.usage?.prompt_tokens, output_tokens: reply.usage?.completion_tokens }, total_cost_usd: reply.usage?.cost ?? 0, duration_ms: Date.now() - started }, meta);
-  return text;
+  const local = isLoopback(baseUrl);
+  const ask = async (text: string): Promise<string> => {
+    const started = Date.now();
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify({
+        model: writerModel("openai"),
+        messages: [{ role: "system", content: system }, { role: "user", content: text }],
+        // Ollama and llama.cpp understand this; a remote API ignores the unknown field.
+        ...(local ? { think: false } : {}),
+      }),
+      signal: AbortSignal.timeout(WRITER.timeoutMs),
+    });
+    const body: unknown = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // The error body never carries the key; the message is enough and nothing else is shown.
+      const error = typeof body === "object" && body && "error" in body ? (body as { error?: unknown }).error : undefined;
+      const message = typeof error === "string" ? error : typeof error === "object" && error ? String((error as { message?: unknown }).message ?? "") : "";
+      throw new Error(`the writer's API answered ${res.status}${message ? `: ${message.slice(0, 200)}` : ""}`);
+    }
+    const reply = ChatReply.parse(body);
+    const textOut = stripThinking(reply.choices[0]?.message.content ?? "");
+    if (!textOut) throw new Error("the writer's API returned no text");
+    recordWriterCall({ result: textOut, usage: { input_tokens: reply.usage?.prompt_tokens, output_tokens: reply.usage?.completion_tokens }, total_cost_usd: reply.usage?.cost ?? 0, duration_ms: Date.now() - started }, meta);
+    return textOut;
+  };
+  const first = await ask(prompt);
+  // A local model that ignored think:false gets one more chance with its no-think suffix.
+  if (!local || first.includes("{") || prompt.includes(WRITER.openai.noThinkSuffix)) return first;
+  return ask(`${prompt}\n${WRITER.openai.noThinkSuffix}`);
 }
 
 /** One headless command: the prompt goes in on standard input, and what it printed comes back. */
@@ -327,6 +348,58 @@ async function callCodex(prompt: string, system: string, meta: { purpose: Writer
   return text;
 }
 
+/** OpenCode has no --no-tools flag, so a shipped no-tools agent is created in the empty writer folder. */
+export function opencodeArgs(model: string, agent: string): string[] {
+  return ["run", "--model", model, "--agent", agent, "--format", "json", "--archived"];
+}
+
+function installWriterAgent(): void {
+  const dir = path.join(WRITER.cwd, ".opencode", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `${WRITER.opencode.agent}.md`), readFileSync(path.join(PATHS.root, "src", "answers", "jev-writer.md")));
+}
+
+/** `--format json` prints NDJSON events. Only text parts carry the answer. */
+export function parseOpenCodeOutput(out: string): string {
+  const parts: string[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const event = JSON.parse(line) as { part?: { type?: string; text?: string }; text?: string };
+      if (event.part?.type === "text" && typeof event.part.text === "string") parts.push(event.part.text);
+      else if (typeof event.text === "string") parts.push(event.text);
+    } catch {
+      continue;
+    }
+  }
+  if (!parts.length) {
+    try {
+      const event = JSON.parse(out) as { text?: string };
+      if (typeof event.text === "string") parts.push(event.text);
+    } catch {
+      /* not JSON at all */
+    }
+  }
+  return stripThinking(parts.join("\n")).trim();
+}
+
+async function callOpenCode(prompt: string, system: string, meta: { purpose: WriterCall["purpose"]; jobId: string }): Promise<string> {
+  installWriterAgent();
+  const args = opencodeArgs(writerModel("opencode"), WRITER.opencode.agent);
+  const { out, ms } = await runHeadless(WRITER.opencode.command, args, codexPrompt(prompt, system), {}, "The OpenCode CLI must be installed and available (run `opencode` once).");
+  const text = parseOpenCodeOutput(out);
+  if (!text) throw new Error("OpenCode printed no answer text");
+  recordWriterCall({ result: text, duration_ms: ms }, meta);
+  return text;
+}
+
+/** The human writer starts no process: open questions are left for /report. */
+export class NeedsHuman extends Error {}
+
+async function callHuman(): Promise<string> {
+  throw new NeedsHuman("no writer is configured; the questions wait in the dashboard");
+}
+
 /**
  * How the system prompt reaches Claude Code. It is an argument where a command line can carry it.
  * A Windows command line is too short for a candidate's whole context and cannot carry it through
@@ -360,15 +433,56 @@ function callWriter(prompt: string, system: string, meta: { purpose: WriterCall[
   if (backend === "api") return callApi(prompt, system, meta);
   if (backend === "openai") return callOpenAi(prompt, system, meta);
   if (backend === "codex") return callCodex(prompt, system, meta);
+  if (backend === "opencode") return callOpenCode(prompt, system, meta);
+  if (backend === "human") return callHuman();
   return callClaudeCode(prompt, system, meta);
 }
 
 /** One plain writer call with a system prompt, for checks. Recorded like any other call. */
 export const askWriter = (prompt: string, system: string): Promise<string> => callWriter(prompt, system, { purpose: "log", jobId: "doctor" });
 
+/**
+ * No writer may put a number, tool or company into a free-text answer that the profile, the posting
+ * or the form itself does not name. A claim that is not supported holds the form for the person.
+ * This runs for every backend, including OpenCode, Qwen and a remembered answer.
+ */
+export function claimProblems(res: Resolution, profile: Profile, entry: QueueEntry | null, open: OpenField[]): { problems: string[]; bad: Set<string> } {
+  const corpus = JSON.stringify({
+    facts: profile.facts, summary: profile.summary, experience: profile.experience, projects: profile.projects,
+    skills: profile.skills, education: profile.education, name: profile.name, links: profile.links,
+    address: profile.address, answers: profile.answers, posting: entry?.job.description ?? "",
+    form: open.map((f) => [f.label, f.question, f.options]),
+  }).toLowerCase();
+  const plain = new Set(DOCUMENTS.plainWords.map((w) => w.toLowerCase()));
+  const problems = new Set<string>();
+  const bad = new Set<string>();
+  for (const a of res.answers) {
+    const field = open.find((f) => f.selector === a.selector);
+    // An option copied from the form is not a claim the writer invented.
+    if (!field || field.options.some((o) => o.toLowerCase() === a.value.toLowerCase()) || a.value.length < 12) continue;
+    for (const num of a.value.match(/\d[\d,.]*\s*(?:%|k\b|\+)?/g) ?? []) {
+      const digits = num.replace(/[^\d]/g, "");
+      if (digits.length >= 2 && !corpus.includes(digits)) {
+        problems.add(`${field.label}: ${num.trim()}`);
+        bad.add(a.selector);
+      }
+    }
+    for (const raw of a.value.split(/\s+/)) {
+      const w = raw.replace(/^[("'\[]+|[)"',.:;!?\]]+$/g, "");
+      if (!/^[A-Z][A-Za-z0-9+#.-]{1,}$/.test(w) || plain.has(w.toLowerCase()) || corpus.includes(w.toLowerCase())) continue;
+      problems.add(`${field.label}: ${w}`);
+      bad.add(a.selector);
+    }
+  }
+  return { problems: [...problems], bad };
+}
+
 export async function resolveOpenFields(profile: Profile, entry: QueueEntry | null, filled: { label: string; value: string }[], open: OpenField[]): Promise<Resolution> {
   if (!open.length) return { verdict: "ready", reason: "", answers: [] };
   const res = parseResolution(await runWriter(buildPrompt(entry, filled, open), buildSystem(profile), { purpose: "resolve", jobId: entry?.job.id ?? "" }));
+  const { problems, bad } = claimProblems(res, profile, entry, open);
   const known = new Set(open.map((f) => f.selector));
-  return { ...res, answers: res.answers.filter((a) => known.has(a.selector)) };
+  const answers = res.answers.filter((a) => known.has(a.selector) && !bad.has(a.selector));
+  if (!problems.length) return { ...res, answers };
+  return { ...res, verdict: "needs_review", reason: [res.reason, `unsupported claims: ${problems.join(", ")}`].filter(Boolean).join(" "), answers };
 }

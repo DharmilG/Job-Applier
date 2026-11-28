@@ -70,6 +70,14 @@ export function checkClaude(): Check {
     const ok = r.status === 0;
     return { name: "Codex", ok, detail: ok ? `${r.stdout.trim()} on your ChatGPT plan${writerModel(backend) ? ` (${writerModel(backend)})` : ""}` : "the codex command was not found", fix: "Install the Codex CLI and run `codex` once to sign in, or leave WRITER_BACKEND empty in .env to use Claude Code" };
   }
+  if (backend === "opencode") {
+    const r = versionOf(WRITER.opencode.command);
+    const ok = r.status === 0;
+    return { name: "OpenCode", ok, detail: ok ? `${r.stdout.trim()}, headless ${writerModel(backend)} with no tools` : "the opencode command was not found", fix: "Install OpenCode and run `opencode` once, or set WRITER_BACKEND=human" };
+  }
+  if (backend === "human") {
+    return { name: "Writer", ok: true, detail: "no model: open questions wait in the dashboard", fix: "" };
+  }
   const r = versionOf(WRITER.command);
   const ok = r.status === 0;
   return { name: "Claude", ok, detail: ok ? `Claude Code ${r.stdout.trim()} on your subscription` : "the claude command was not found", fix: "Install Claude Code from https://code.claude.com and run `claude` once to sign in, or put ANTHROPIC_API_KEY in .env to use the Claude API instead. To write with another model, set WRITER_BACKEND in .env (docs/SETUP.md)" };
@@ -170,10 +178,12 @@ export async function checkKeyOnline(): Promise<Check> {
 /** One tiny writer call: proves the sign-in or the key works and the writer's model is available. */
 export async function checkClaudeOnline(): Promise<Check> {
   const backend = writerBackend();
+  if (backend === "human") return { name: "Writer answers", ok: true, detail: "no model is needed; questions wait in /report", fix: "" };
   if (backend !== "claude-code") {
     const [name, detail, fix] =
       backend === "api" ? ["Claude answers", `the Claude API, ${writerModel(backend)}`, "Check ANTHROPIC_API_KEY in .env at https://console.anthropic.com"]
       : backend === "codex" ? ["Codex answers", "Codex signed in", "Run `codex` once in a terminal and sign in. The tool needs a Codex CLI recent enough to know `codex exec --ephemeral --ignore-user-config`"]
+      : backend === "opencode" ? ["OpenCode answers", `headless ${writerModel(backend)}`, "If the free model is rate limited, set WRITER_BACKEND=human or another writer in .env"]
       : ["Writer answers", `${writerModel(backend)} at ${writerApi().baseUrl}`, "Check WRITER_BASE_URL, WRITER_MODEL and WRITER_API_KEY in .env"];
     try {
       const text = await askWriter("ok?", "Reply with the single word ok.");

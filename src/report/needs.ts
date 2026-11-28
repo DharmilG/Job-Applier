@@ -21,7 +21,7 @@ export type Question = { question: string; kind: "ask" | "profile" | "sign"; opt
 
 export type Needs = {
   waiting: { id: string; company: string; title: string; todo: string; reason: string; mail: string | null; open: boolean }[];
-  questions: { id: string; company: string; title: string; link: string; reason: string; items: Question[] }[];
+  questions: { id: string; company: string; title: string; link: string; reason: string; items: Question[]; open: boolean }[];
   unconfirmed: { id: string; company: string; title: string; link: string }[];
   mail: { id: string; from: string; subject: string; on: string; kind: string | null; why: string; jobs: { id: string; company: string; title: string }[] }[];
 };
@@ -70,7 +70,7 @@ export function buildNeeds(entries: QueueEntry[], o: { report?: typeof loadRepor
       } catch {
         items = [];
       }
-      if (items.length) needs.questions.push({ ...brief(e), link: e.job.url, reason: e.statusReason ?? "", items });
+      if (items.length) needs.questions.push({ ...brief(e), link: e.job.url, reason: e.statusReason ?? "", items, open: !!session[e.job.id] });
     }
   }
   const byId = new Map(entries.map((e) => [e.job.id, e]));
