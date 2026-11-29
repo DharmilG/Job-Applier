@@ -17,7 +17,7 @@ export type CleanSummary = {
   botsRemoved: number;
 };
 
-const PEDIGREE = /former\s+\w+\s+|nov vc|weekly[- ]funding[- ]roundup|vc inflow dips/i;
+const PEDIGREE = /^former\s+\w+\s*|^nov vc\s*|former\s+\w+\s+|nov vc|weekly[- ]funding[- ]roundup|vc inflow dips/i;
 const ROUNDUP_URL = /weekly-funding-roundup|funding-roundup/i;
 const FREEMAIL_SOURCE = new Set(["email_hiring", "x"]);
 
@@ -56,7 +56,7 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
     for (const raw of list.entries) {
       const e: OutreachEntry = { ...raw, contacts: [...raw.contacts], people: [...raw.people] };
       const article = e.funding?.articleUrl ? canonicalUrl(e.funding.articleUrl) : canonicalUrl(e.tweetUrl);
-      if (PEDIGREE.test(e.company ?? "") || ROUNDUP_URL.test(article)) { roundupsRemoved++; continue; }
+      if (PEDIGREE.test(e.company ?? "") || ROUNDUP_URL.test(article) || /^(?:former\s+\w+|nov vc)$/i.test((e.company ?? "").trim())) { roundupsRemoved++; continue; }
 
       e.company = cleanestName(e);
       if (e.id.startsWith("local:") && e.sourceKind !== "local_company") { e.sourceKind = "local_company"; migrated++; }
