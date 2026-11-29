@@ -152,7 +152,8 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     let verification = await verifyOutreachTarget(entry, all, verifyOpts);
     // A lead found as a public contact on a page has no top-level email: try the best one before holding.
     if (!verification.ok && verification.reason === "invalid_email") {
-      for (const candidate of recipientCandidates(entry).slice(1)) {
+      const candidates = recipientCandidates(entry);
+      for (const candidate of candidates.slice(entry.email ? 1 : 0)) {
         const attempted = await verifyOutreachTarget(withRecipient(entry, candidate), all, verifyOpts);
         if (attempted.ok) { verification = attempted; break; }
       }

@@ -183,6 +183,17 @@ describe("paced outreach runner", () => {
     expect(pauseState(NOW, s.pauses).reason).toBe(COMPOSE_TOKEN_EXPIRED);
     expect(loadOutreach(s.outreach).entries[0]?.status).toBe("new");
   });
+
+  it("uses a public contact email when the lead has no top-level recipient", async () => {
+    const s = setup([lead({ email: "", contacts: [
+      { email: "founder@example.invalid", roleKind: "founder", sourceUrl: "https://example.invalid", foundAt: "2026-11-01" },
+    ] })]);
+    const { client, drafts } = fakeCompose();
+    const summary = await runOutreach({ count: 1, files: s.files }, { ...deps(client), profile: s.profile });
+    expect(summary.held.some((h) => h.reason === "invalid_email")).toBe(false);
+    expect(drafts).toHaveLength(1);
+    expect(loadOutreach(s.outreach).entries[0]?.email).toBe("founder@example.invalid");
+  });
 });
 
 describe("read-only bounce handling", () => {
