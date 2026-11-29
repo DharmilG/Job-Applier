@@ -4,7 +4,7 @@ import { LIVE } from "../config.js";
 export type EngineEvent =
   | { type: "step"; jobId: string; step: "opening" | "dumping" | "mapping" | "filling" | "uploading" | "readback" | "ready" | "held" | "submitted"; label?: string; value?: string; verified?: boolean; at: string }
   | { type: "frame"; data: string; url: string; jobId: string; at: string }
-  | { type: "job"; jobId: string; state: string; at: string };
+  | { type: "job"; jobId: string; state: string; counts?: Record<string, number>; at: string };
 
 const listeners = new Set<(event: EngineEvent) => void>();
 

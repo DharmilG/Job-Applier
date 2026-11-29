@@ -9,7 +9,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { z } from "zod";
-import { DAILY, LIVE, PATHS, PACE_PRESETS, REPORT, ROOT, jevEndpoint, writerBackend } from "../config.js";
+import { DAILY, FUNDED, LIVE, PATHS, PACE_PRESETS, REPORT, ROOT, jevEndpoint, writerBackend } from "../config.js";
 import { loadQueue, mutateQueue, Response as ReplyKind, RUN_OWNED, updateEntry } from "../jobs/queue.js";
 import { loadRows, saveRows, upsertEntry } from "../log/csv.js";
 import { loadDaily, localDay, requestStop, stopRequested } from "../run/daily.js";
@@ -20,13 +20,13 @@ import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
 import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
 import { buildByHand, buildCompanies, buildOutreach, buildQueue, buildReport, StatusChange, type OutreachSort } from "./data.js";
-import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile } from "../sources/xSchema.js";
+import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile, type PublicPerson } from "../sources/xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
-import { findContacts } from "../outreach/findContacts.js";
+import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
 import { checkDraft, draftEmail } from "../outreach/draftEmail.js";
 import { deliver } from "../outreach/delivery.js";
-import { runDorkPack } from "../sources/searchDorks.js";
+import { findPeopleFor, runDorkPack, searchStatus } from "../sources/searchDorks.js";
 import { runFundedRadar } from "../sources/fundedStartups.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
@@ -214,7 +214,14 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
             reachable = false;
           }
           const sentToday = rows.filter((r) => r["Applied On"].slice(0, 10) === today).length;
-          return json(res, { decisionServer: { reachable, endpoint: jevEndpoint() }, writer: writerBackend(), gpu: { bothLocal: bothLocal() }, pace: loadPolicy()?.pace ?? null, preset: loadPolicy()?.pace ? PACE_PRESETS[loadPolicy()?.pace as keyof typeof PACE_PRESETS] : null, today: { sent: sentToday, limit: loadPolicy()?.target ?? DAILY.target }, run: currentRun(), jobs: listJobs() });
+          return json(res, {
+            decisionServer: { reachable, endpoint: jevEndpoint() }, writer: writerBackend(), gpu: { bothLocal: bothLocal() },
+            pace: loadPolicy()?.pace ?? null, preset: loadPolicy()?.pace ? PACE_PRESETS[loadPolicy()?.pace as keyof typeof PACE_PRESETS] : null,
+            today: { sent: sentToday, limit: loadPolicy()?.target ?? DAILY.target }, run: currentRun(), jobs: listJobs(),
+            // No key value is ever returned: only whether one is configured and how much is used.
+            search: searchStatus(),
+            funded: { includeBootstrapped: FUNDED.includeBootstrapped, feeds: [...FUNDED.feeds.map((f) => f.name), "entrackr"] },
+          });
         }
         if (url.pathname === "/api/jobs") return json(res, listJobs());
         if (url.pathname === "/api/profile") {
@@ -291,8 +298,12 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         if (!p.success) return bad(p.error);
         const job = startJob("dorks", async () => {
           const { results, routed } = await runDorkPack(p.data.pack);
-          emit({ type: "job", jobId: job.id, state: `${results.length} results`, at: new Date().toISOString() });
-          return { found: results.length, ...routed };
+          const counts = {
+            queued: routed.queued, companiesAdded: routed.slugs, outreachAdded: routed.leads,
+            peopleAdded: routed.people, skipped: 0, queriesUsed: 1,
+          };
+          emit({ type: "job", jobId: job.id, state: "dorks complete", counts, at: new Date().toISOString() });
+          return { found: results.length, ...routed, ...counts };
         });
         return json(res, { ok: true, jobId: job.id });
       }
@@ -303,11 +314,77 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
           resolveDomains: z.boolean().default(false),
         }).safeParse(body);
         if (!p.success) return bad(p.error);
-        const job = startJob("funded", async () => runFundedRadar({
-          profile: loadProfile(), jev: new JevClient(),
-          ...(p.data.limit !== undefined ? { limit: p.data.limit } : {}),
-          enrich: p.data.enrich, resolveDomains: p.data.resolveDomains,
-        }));
+        const job = startJob("funded", async () => {
+          const summary = await runFundedRadar({
+            profile: loadProfile(), jev: new JevClient(),
+            ...(p.data.limit !== undefined ? { limit: p.data.limit } : {}),
+            enrich: p.data.enrich, resolveDomains: p.data.resolveDomains,
+          });
+          const counts = {
+            queued: 0, companiesAdded: summary.boards, outreachAdded: summary.leads,
+            peopleAdded: 0, skipped: summary.screened - summary.kept, queriesUsed: 0,
+          };
+          emit({ type: "job", jobId: job.id, state: "funded complete", counts, at: new Date().toISOString() });
+          return { ...summary, ...counts };
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/find-people") {
+        const p = z.object({ id: z.string().min(1).max(512) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const job = startJob("find-people", async () => {
+          const found = await findPeopleFor(lead.company ?? lead.domain ?? "", lead.domain);
+          const people: PublicPerson[] = found.people;
+          let added = 0;
+          mutateOutreach((list) => {
+            const entry = list.entries.find((e) => e.id === p.data.id);
+            if (entry) {
+              for (const person of people) {
+                if (entry.people.some((x) => x.profileUrl === person.profileUrl)) continue;
+                entry.people.push(person);
+                added++;
+              }
+              entry.updatedAt = new Date().toISOString();
+            }
+            return list.entries;
+          });
+          saveOutreachCsv(loadOutreach().entries);
+          const counts = { queued: 0, companiesAdded: 0, outreachAdded: 0, peopleAdded: added, skipped: people.length - added, queriesUsed: found.queriesUsed };
+          emit({ type: "job", jobId: job.id, state: "people found", counts, at: new Date().toISOString() });
+          return { people, ...counts };
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/set-domain") {
+        const p = z.object({ id: z.string().min(1).max(512), domain: z.string().min(3).max(200) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const domain = normalizeDomain(p.data.domain);
+        const job = startJob("set-domain", async () => {
+          const scans = await findContacts([domain]);
+          const scan = scans[0];
+          const brief = await researchCompany(domain);
+          let added = 0;
+          mutateOutreach((list) => {
+            const entry = list.entries.find((e) => e.id === p.data.id);
+            if (entry) {
+              if (!entry.domain) added = 1;
+              entry.domain = domain;
+              entry.contacts = scan?.contacts ?? [];
+              entry.people = scan?.people ?? [];
+              entry.researchBrief = brief;
+              entry.updatedAt = new Date().toISOString();
+            }
+            return list.entries;
+          });
+          saveOutreachCsv(loadOutreach().entries);
+          const counts = { queued: 0, companiesAdded: 0, outreachAdded: added, peopleAdded: scan?.people.length ?? 0, skipped: 0, queriesUsed: 0 };
+          emit({ type: "job", jobId: job.id, state: "domain enriched", counts, at: new Date().toISOString() });
+          return { domain, contacts: scan?.contacts.length ?? 0, people: scan?.people.length ?? 0, ...counts };
+        });
         return json(res, { ok: true, jobId: job.id });
       }
       if (url.pathname === "/api/outreach/add") {

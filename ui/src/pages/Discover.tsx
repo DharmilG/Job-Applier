@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import { Building2, ChevronRight, FileSpreadsheet, Globe2, Plus, Search, Twitter } from "lucide-react";
+import { Building2, ChevronRight, FileSpreadsheet, Globe2, Plus, Radar, Search, Sparkles, Twitter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/Status";
-import { useDashboard } from "@/lib/dashboard";
+import { useDashboard, useJobEvents } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
 import { api, errorText, type EngineJob } from "@/lib/api";
 import { date } from "@/lib/format";
@@ -37,6 +37,34 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
     return found ? { at: found.startedAt, found: Array.isArray(found.result) ? found.result.length : null } : null;
   }, [status?.jobs]);
 
+  type Routed = { queued?: number; companiesAdded?: number; outreachAdded?: number; peopleAdded?: number; skipped?: number; queriesUsed?: number };
+  const [routed, setRouted] = useState<Record<string, Routed>>({});
+  const [ranAt, setRanAt] = useState<Record<string, string>>({});
+  useJobEvents((event) => {
+    if (!event.counts) return;
+    const key = event.state.includes("dorks") ? "dorks" : event.state.includes("funded") ? "funded" : "";
+    if (!key) return;
+    setRouted((old) => ({ ...old, [key]: event.counts ?? {} }));
+    setRanAt((old) => ({ ...old, [key]: new Date().toISOString() }));
+  });
+
+  const search = status?.search;
+  const providerLabel = search?.provider === "serper" ? "Serper" : search?.provider === "tavily" ? "Tavily" : "SearXNG";
+  const runPack = async (pack: "india_roles" | "global_remote") => {
+    try { await api.post("/api/discover/dorks", { pack }); notify(`${pack === "india_roles" ? "India Roles" : "Global Remote"} scan started`, "ok"); await refresh(); }
+    catch (e) { notify(errorText(e), "warn"); }
+  };
+  const runFunded = async () => {
+    try { await api.post("/api/outreach/funded", {}); notify("Funded startups scan started", "ok"); await refresh(); }
+    catch (e) { notify(errorText(e), "warn"); }
+  };
+  const counts = (key: string) => routed[key];
+  const summary = (key: string) => {
+    const c = counts(key);
+    if (!c) return "not run yet";
+    return `+${c.queued ?? 0} queued · +${c.companiesAdded ?? 0} companies · +${c.outreachAdded ?? 0} outreach`;
+  };
+
   const run = async (body: unknown, label: string) => {
     try { await api.post("/api/discover", body); notify(`${label} started`, "ok"); await refresh(); }
     catch (e) { notify(errorText(e), "warn"); }
@@ -65,6 +93,46 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
         <Button size="sm" onClick={() => void run({ source: "all" }, "Full discovery")}>Run Full Discovery</Button>
         {lastRun && <span className="text-[11px] text-muted">Last run {date(lastRun.at)}{lastRun.found !== null ? ` · ${lastRun.found} found` : ""}</span>}
       </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2"><Radar className="size-4" /><span className="text-sm font-semibold">Search Dork Packs</span></div>
+            <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 font-mono text-[10px] tabular text-soft">
+              {providerLabel} · {search?.usedToday ?? 0}/{search?.dailyCap ?? 30}
+            </span>
+          </div>
+          {search && !search.configured && <p className="mb-3 rounded border border-hairline bg-surface px-2 py-1.5 text-[11px] text-muted">No search key in .env yet. Add SERPER_API_KEY (or set SEARCH_PROVIDER) to enable scans.</p>}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">India Roles Pack</div><div className="font-mono text-[10px] tabular text-muted">{summary("dorks")}{ranAt.dorks ? ` · ${date(ranAt.dorks)}` : ""}</div></div>
+              <Button size="sm" onClick={() => void runPack("india_roles")}><Search className="size-3.5" /> Scan</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Global / APAC Remote Pack</div><div className="font-mono text-[10px] tabular text-muted">strict non-US-locked remote · {summary("dorks")}</div></div>
+              <Button size="sm" onClick={() => void runPack("global_remote")}><Globe2 className="size-3.5" /> Scan</Button>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2"><Sparkles className="size-4" /><span className="text-sm font-semibold">Funded Startups Radar</span></div>
+            <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-soft">{status?.funded?.includeBootstrapped ? "Seed–Series B + Bootstrapped" : "Seed–Series B only"}</span>
+          </div>
+          <p className="mb-3 text-[11px] text-muted">Inc42 · YourStory · TechCrunch · Entrackr</p>
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] font-medium">Funding headlines</div>
+              <div className="font-mono text-[10px] tabular text-muted">
+                {counts("funded") ? `+${counts("funded")?.outreachAdded ?? 0} leads · +${counts("funded")?.companiesAdded ?? 0} ATS boards seeded` : "not run yet"}
+                {ranAt.funded ? ` · ${date(ranAt.funded)}` : ""}
+              </div>
+            </div>
+            <Button size="sm" variant="default" onClick={() => void runFunded()}><Radar className="size-3.5" /> Scan Funded Startups</Button>
+          </div>
+        </Card>
+      </div>
 
       <div>
         <div className="section-label mb-2">Individual sources</div>

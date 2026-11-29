@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type CompaniesData, type EngineStatus, type Needs, type ProfileData, type QueueView, type ReportData, type Watchlist, type OutreachView } from "@/lib/api";
 
 type Dashboard = {
@@ -20,6 +20,27 @@ const DashboardContext = createContext<Ctx>({ ...empty, loaded: false, refresh: 
 export const useDashboard = () => useContext(DashboardContext);
 
 /** One place that reads every route the screens need. A failed read keeps the last good value. */
+/** Live job events. The stream is opened only while the calling screen is mounted. */
+export function useJobEvents(onJob?: (event: { jobId: string; state: string; counts?: Record<string, number> }) => void) {
+  const { refresh } = useDashboard();
+  const callback = useRef(onJob);
+  callback.current = onJob;
+  useEffect(() => {
+    const source = new EventSource("/api/live/stream");
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as { type?: string; jobId?: string; state?: string; counts?: Record<string, number> };
+        if (event.type !== "job" || !event.jobId) return;
+        callback.current?.({ jobId: event.jobId, state: event.state ?? "", counts: event.counts });
+        void refresh();
+      } catch {
+        /* a malformed event is dropped */
+      }
+    };
+    return () => source.close();
+  }, [refresh]);
+}
+
 export function DashboardProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Dashboard>(empty);
   const [loaded, setLoaded] = useState(false);

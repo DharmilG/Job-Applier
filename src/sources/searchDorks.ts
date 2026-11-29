@@ -83,14 +83,28 @@ async function json(fetcher: Fetcher, url: string, init: RequestInit): Promise<u
   return res.json();
 }
 
-/** Runs one pack through the chosen provider. Each call consumes exactly one daily credit. */
-export async function searchPack(
-  pack: DorkPackName,
-  opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date } = {},
-): Promise<DorkResult[]> {
+export type SearchOptions = { provider?: SearchProvider; fetcher?: Fetcher; usageFile?: string; now?: Date; gl?: "in" | "us" };
+
+/** Non-secret readiness of the configured provider, for the dashboard. */
+export function searchStatus(file = PATHS.searchUsage, now = new Date()): { provider: SearchProvider; configured: boolean; usedToday: number; dailyCap: number } {
+  const provider = searchProvider();
+  const configured = provider === "serper" ? !!process.env.SERPER_API_KEY?.trim() : provider === "tavily" ? !!process.env.TAVILY_API_KEY?.trim() : true;
+  const day = now.toISOString().slice(0, 10);
+  let used = 0;
+  if (existsSync(file)) {
+    try {
+      const found = Usage.parse(JSON.parse(readFileSync(file, "utf8")));
+      if (found.day === day) used = found.count;
+    } catch {
+      /* an unreadable counter reads as zero */
+    }
+  }
+  return { provider, configured, usedToday: used, dailyCap: SEARCH.dailyCap };
+}
+
+/** Runs any Google-style query through the chosen provider. Each call consumes one daily credit. */
+export async function searchQuery(query: string, opts: SearchOptions = {}, pack: DorkPackName = "india_roles"): Promise<DorkResult[]> {
   const provider = opts.provider ?? searchProvider();
-  const after = opts.after ?? afterDate(opts.now);
-  const query = packQuery(pack, after);
   const fetcher = opts.fetcher ?? fetch;
   takeQuery(opts.usageFile, opts.now);
 
@@ -101,7 +115,7 @@ export async function searchPack(
     const reply = SerperReply.parse(await json(fetcher, SEARCH.serper.url, {
       method: "POST",
       headers: { "content-type": "application/json", "X-API-KEY": key },
-      body: JSON.stringify({ q: query, num: SEARCH.serper.num, ...(pack === "india_roles" ? { gl: "in" } : {}) }),
+      body: JSON.stringify({ q: query, num: SEARCH.serper.num, ...(opts.gl ? { gl: opts.gl } : {}) }),
     }));
     raw = reply.organic.map((r) => ({ url: r.link, title: r.title, snippet: r.snippet, pack }));
   } else if (provider === "tavily") {
@@ -128,6 +142,12 @@ export async function searchPack(
     seen.add(url);
     return true;
   }).map((r) => ({ ...r, url: canonicalUrl(r.url) }));
+}
+
+/** Runs one pack through the chosen provider. Each call consumes exactly one daily credit. */
+export async function searchPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date } = {}): Promise<DorkResult[]> {
+  const query = packQuery(pack, opts.after ?? afterDate(opts.now));
+  return searchQuery(query, { ...opts, ...(pack === "india_roles" ? { gl: "in" as const } : {}) }, pack);
 }
 
 function atsOf(url: string, pack: DorkPackName): { job: Job; ats: Ats; slug: string; region: string } | null {
@@ -165,7 +185,7 @@ function companyOf(title: string, fallback: string): string {
   return /([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+)?)/.exec(title)?.[1] ?? fallback;
 }
 
-function personOf(url: string, snippet: string): PublicPerson {
+export function personOf(url: string, snippet: string): PublicPerson {
   const platform: PublicPerson["platform"] = /linkedin\.com/i.test(url) ? "linkedin" : /x\.com|twitter\.com/i.test(url) ? "x" : /github\.com/i.test(url) ? "github" : "website";
   const roleKind: PublicPerson["roleKind"] = /founder|ceo|cto/i.test(snippet) ? "founder" : /hr|recruit|talent|people/i.test(snippet) ? "hr" : /engineer|developer/i.test(snippet) ? "engineering" : "other";
   const name = /^@?([\w-]+)/.exec(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "")?.[1] ?? platform;
@@ -247,4 +267,26 @@ export function ingestDorks(results: DorkResult[], opts: IngestOptions = {}): { 
 export async function runDorkPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date; ingest?: IngestOptions } = {}) {
   const results = await searchPack(pack, opts);
   return { results, routed: ingestDorks(results, opts.ingest ?? {}) };
+}
+
+/** One capped people/referral dork for a lead. Only public profile links are returned. */
+export async function findPeopleFor(
+  company: string,
+  domain: string | undefined,
+  opts: SearchOptions = {},
+): Promise<{ people: PublicPerson[]; queriesUsed: number }> {
+  const name = company.trim() || domain?.split(".")[0] || "";
+  if (!name) return { people: [], queriesUsed: 0 };
+  const query = `site:linkedin.com/in "${name}" ("Founder" OR "CTO" OR "Engineering Manager" OR "Recruiter")`;
+  const results = await searchQuery(query, { ...opts, gl: "in" });
+  const seen = new Set<string>();
+  const people = results
+    .filter((r) => /linkedin\.com\/in\/|github\.com\/[\w-]+\/?$|x\.com\/[\w-]+\/?$/i.test(r.url))
+    .map((r) => personOf(r.url, r.snippet))
+    .filter((p) => {
+      if (seen.has(p.profileUrl)) return false;
+      seen.add(p.profileUrl);
+      return true;
+    });
+  return { people, queriesUsed: 1 };
 }

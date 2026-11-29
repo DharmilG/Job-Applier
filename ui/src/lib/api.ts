@@ -5,6 +5,9 @@ export type Preset = { perWindow: number; windowMs: number; perBoardPerDay: numb
 export type Mode = "manual" | "auto" | "hands_free";
 export type Pace = "careful" | "steady" | "fast";
 
+export type SearchStatus = { provider: "serper" | "tavily" | "searxng"; configured: boolean; usedToday: number; dailyCap: number };
+export type FundedStatus = { includeBootstrapped: boolean; feeds: string[] };
+
 export type EngineStatus = {
   decisionServer: { reachable: boolean; endpoint: string };
   writer: string;
@@ -14,6 +17,8 @@ export type EngineStatus = {
   today: { sent: number; limit: number };
   run: { command?: string } | null;
   jobs: EngineJob[];
+  search: SearchStatus;
+  funded: FundedStatus;
 };
 
 export type CandidateProfile = {
@@ -69,6 +74,8 @@ export type ReportData = {
 };
 export type ByHandView = { id: string; company: string; role: string; link: string; reason: string; source: string; fit: string; status: string };
 
+export type FundingView = { stage: string; amount?: string; announcedAt?: string; investors: string[]; articleUrl: string; source: string };
+
 export type OutreachView = {
   id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
   email: string; dmMethod: string;
@@ -77,6 +84,7 @@ export type OutreachView = {
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
+  funding: FundingView | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
 };

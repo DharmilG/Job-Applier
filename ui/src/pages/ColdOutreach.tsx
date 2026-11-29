@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, MailPlus, Plus, RotateCw, Search, Send, Twitter } from "lucide-react";
+import { Check, Contact, Copy, MailPlus, Plus, RotateCw, Search, Send, Twitter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ExternalLink, StatusBadge } from "@/components/Status";
-import { useDashboard } from "@/lib/dashboard";
+import { useDashboard, useJobEvents } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
 import { api, errorText, type OutreachView } from "@/lib/api";
 import { date, time, words } from "@/lib/format";
@@ -28,17 +28,31 @@ export default function ColdOutreach() {
   const [tab, setTab] = useState("leads");
   const [sort, setSort] = useState<string>("updated");
   const [status, setStatus] = useState<string>("");
+  const [fundedOnly, setFundedOnly] = useState(false);
   const [leads, setLeads] = useState<OutreachView[]>(outreach);
   const [selectedId, setSelectedId] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState({ input: "", company: "", email: "", note: "" });
   const [draft, setDraft] = useState({ subject: "", body: "", kind: "initial" as "initial" | "followup", approved: false, recipient: "" });
+  const [domainInput, setDomainInput] = useState("");
+  const [jobState, setJobState] = useState("");
+
+  useJobEvents((event) => { if (/people|domain|funded/.test(event.state)) setJobState(event.state); });
 
   useEffect(() => {
     let live = true;
-    void api.get<OutreachView[]>(`/api/outreach?sort=${sort}&status=${encodeURIComponent(status)}`).then((list) => { if (live) setLeads(list); }).catch(() => { if (live) setLeads(outreach); });
+    void api.get<OutreachView[]>(`/api/outreach?sort=${sort}&status=${encodeURIComponent(status)}`)
+      .then((list) => { if (live) setLeads(fundedOnly ? list.filter((l) => !!l.funding) : list); })
+      .catch(() => { if (live) setLeads(fundedOnly ? outreach.filter((l) => !!l.funding) : outreach); });
     return () => { live = false; };
-  }, [sort, status, outreach]);
+  }, [sort, status, outreach, fundedOnly]);
+
+  const findPeople = (lead: OutreachView) => void run("/api/outreach/find-people", { id: lead.id }, "Finding people");
+  const setDomain = (lead: OutreachView) => {
+    if (!domainInput.trim()) return;
+    void run("/api/outreach/set-domain", { id: lead.id, domain: domainInput.trim() }, "Verifying domain");
+    setDomainInput("");
+  };
 
   const selected = useMemo(() => leads.find((l) => l.id === selectedId) ?? leads[0] ?? null, [leads, selectedId]);
   const policy = profile?.policy ?? {};
@@ -83,6 +97,7 @@ export default function ColdOutreach() {
   const copy = () => void navigator.clipboard.writeText(`${draft.subject}\n\n${draft.body}`).then(() => notify("Email copied", "ok")).catch((e) => notify(String(e), "warn"));
 
   const sent = leads.filter((l) => l.followUpCount > 0 || ["emailed", "replied", "interview", "dmed"].includes(l.status));
+  const stageLabel = (stage: string) => stage === "pre_seed" ? "Pre-Seed" : stage === "series_a" ? "Series A" : stage === "series_b" ? "Series B" : stage === "seed" ? "Seed" : "Bootstrapped";
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -100,6 +115,8 @@ export default function ColdOutreach() {
           <Card className="flex flex-wrap items-center gap-2 p-3">
             <Select value={sort} onValueChange={setSort}><SelectTrigger className="w-44"><SelectValue /></SelectTrigger><SelectContent>{SORTS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select>
             <Select value={status} onValueChange={setStatus}><SelectTrigger className="w-36"><SelectValue placeholder="All statuses" /></SelectTrigger><SelectContent>{STATUSES.map((s) => <SelectItem key={s || "all"} value={s}>{s || "All statuses"}</SelectItem>)}</SelectContent></Select>
+            <Button size="sm" variant={fundedOnly ? "default" : "outline"} onClick={() => setFundedOnly((v) => !v)}>Funded</Button>
+            {jobState && <span className="font-mono text-[10px] tabular text-muted">{jobState}</span>}
             <span className="ml-auto text-[11px] text-muted">{leads.length} leads · no automatic overdue flags</span>
           </Card>
           <div className="space-y-2">
@@ -108,11 +125,34 @@ export default function ColdOutreach() {
               <Card key={l.id} className="p-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-semibold">{l.company || l.domain}</span><StatusBadge label={l.status} solid={l.status === "emailed"} />{l.sourceKind !== "x" && <span className="text-[10px] text-muted">{l.sourceKind.replace(/_/g, " ")}</span>}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-semibold">{l.company || l.domain}</span>
+                      <StatusBadge label={l.status} solid={l.status === "emailed"} />
+                      {l.funding && (
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] ${l.funding.stage === "bootstrapped" ? "border-hairline bg-surface text-muted" : "border-ink bg-ink text-white"}`}>
+                          {stageLabel(l.funding.stage)}{l.funding.amount ? ` · ${l.funding.amount}` : ""}
+                        </span>
+                      )}
+                      {!l.domain && <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted">Domain unverified</span>}
+                      {l.sourceKind !== "x" && <span className="text-[10px] text-muted">{l.sourceKind.replace(/_/g, " ")}</span>}
+                    </div>
                     <div className="mt-1 text-[11px] text-muted">{l.domain || l.founderHandle} · {l.roleSummary || "no role note"} · follow-ups <span className="font-mono tabular">{l.followUpCount}</span> · updated {date(l.updatedAt)}</div>
+                    {l.funding && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-muted">
+                        {l.funding.investors.length > 0 && <span title={l.funding.investors.join(", ")}>{l.funding.investors.slice(0, 2).join(", ")}</span>}
+                        <ExternalLink href={l.funding.articleUrl}>Article</ExternalLink>
+                      </div>
+                    )}
+                    {!l.domain && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Input value={domainInput} onChange={(e) => setDomainInput(e.target.value)} placeholder="verified domain, e.g. acme.dev" className="h-8 w-56 text-[11px]" />
+                        <Button size="sm" onClick={() => setDomain(l)}>Set domain &amp; enrich</Button>
+                      </div>
+                    )}
                   </div>
                   <div className="flex gap-2">
                     <Button size="sm" onClick={() => { setSelectedId(l.id); setTab("composer"); }}>Research / Draft</Button>
+                    <Button size="sm" onClick={() => findPeople(l)}><Contact className="size-3.5" /> Find People / Referrals</Button>
                     <Button size="sm" onClick={() => void run("/api/outreach/find", { id: l.id }, "Contact scan")}><RotateCw className="size-3.5" /> Find</Button>
                   </div>
                 </div>
@@ -131,13 +171,22 @@ export default function ColdOutreach() {
           {!selected ? <Card className="px-4 py-10 text-center text-xs text-muted">Pick a lead in the Leads tab first.</Card> : (
             <div className="grid gap-4 lg:grid-cols-2">
               <Card className="p-4">
-                <div className="mb-3 flex items-center justify-between"><div><div className="text-sm font-semibold">{selected.company || selected.domain}</div><div className="text-[11px] text-muted">{selected.domain}</div></div><Button size="sm" onClick={() => void run("/api/outreach/research", { id: selected.id }, "Research refresh")}><RotateCw className="size-3.5" /> Refresh</Button></div>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold">{selected.company || selected.domain}</span>{selected.funding && <span className={`rounded-full border px-2 py-0.5 text-[10px] ${selected.funding.stage === "bootstrapped" ? "border-hairline bg-surface text-muted" : "border-ink bg-ink text-white"}`}>{stageLabel(selected.funding.stage)}{selected.funding.amount ? ` · ${selected.funding.amount}` : ""}</span>}</div>
+                    <div className="text-[11px] text-muted">{selected.domain || "Domain unverified"}</div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => findPeople(selected)}><Contact className="size-3.5" /> Find People / Referrals</Button>
+                    <Button size="sm" onClick={() => void run("/api/outreach/research", { id: selected.id }, "Research refresh")}><RotateCw className="size-3.5" /> Refresh</Button>
+                  </div>
+                </div>
                 <div className="section-label mb-1">Research brief</div>
                 <p className="whitespace-pre-wrap rounded-md border border-hairline bg-surface p-3 text-xs text-soft">{selected.researchBrief || "No brief yet. Run Research refresh or add this startup again."}</p>
                 <div className="section-label mb-1 mt-4">Contacts</div>
                 {selected.contacts.map((c) => <div key={c.email} className="border-b border-hairline py-1 text-[11px]">{c.email} · {c.roleKind}</div>)}
                 <div className="section-label mb-1 mt-4">Referral profiles</div>
-                {selected.people.map((p) => <div key={p.profileUrl} className="border-b border-hairline py-1 text-[11px]"><ExternalLink href={p.profileUrl}>{p.platform} · {p.name}{p.title ? ` (${p.title})` : ""}</ExternalLink></div>)}
+                {selected.people.map((p) => <div key={p.profileUrl} className="flex flex-wrap items-center gap-2 border-b border-hairline py-1 text-[11px]"><span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted">{p.roleKind === "founder" ? "Founder" : p.roleKind === "hr" ? "Recruiter" : p.roleKind === "engineering" ? "Engineering Manager" : "Other"}</span><ExternalLink href={p.profileUrl}>{p.platform} ↗ · {p.name}</ExternalLink></div>)}
               </Card>
               <Card className="p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div className="section-label">Email composer</div><span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px]">{selected.resumeVariant === "go" ? "resume-with-go.pdf" : "resume.pdf"}</span></div>

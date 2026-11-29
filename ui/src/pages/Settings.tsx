@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Clipboard, Cpu, HeartPulse, Mail, MonitorSmartphone, ShieldCheck, Twitter } from "lucide-react";
+import { Check, Clipboard, Cpu, HeartPulse, Mail, MonitorSmartphone, Radar, ShieldCheck, Twitter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -84,6 +84,22 @@ export default function SettingsPage() {
       <Card>
         <CardHeader><CardTitle>Connections</CardTitle></CardHeader>
         <CardContent className="grid gap-x-8 sm:grid-cols-2">
+          <div className="flex items-start gap-3 border-b border-hairline py-3">
+            <Radar className="mt-0.5 size-4 text-muted" />
+            <div className="flex-1">
+              <div className="text-xs font-medium">Search provider</div>
+              <div className="font-mono text-[10px] tabular text-muted">{(status?.search?.provider ?? "serper").toUpperCase()} · {status?.search?.configured ? "configured" : "key missing"} · {status?.search?.usedToday ?? 0}/{status?.search?.dailyCap ?? 30}</div>
+            </div>
+            <StatusDot tone={status?.search?.configured ? "good" : "warn"} />
+          </div>
+          <div className="flex items-start gap-3 border-b border-hairline py-3">
+            <Check className="mt-0.5 size-4 text-muted" />
+            <div className="flex-1">
+              <div className="text-xs font-medium">Funded startup radar</div>
+              <div className="text-[11px] text-muted">Bootstrapped startups {status?.funded?.includeBootstrapped ? "included" : "excluded"} · keys never shown</div>
+            </div>
+            <StatusDot tone="slate" />
+          </div>
           <div className="flex items-start gap-3 border-b border-hairline py-3"><Mail className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Gmail (read-only)</div><div className="text-[11px] text-muted">Verification and reply checks. <code className="font-mono">npx jev gmail connect</code></div></div><Check className="size-3.5 text-muted" /></div>
           <div className="flex items-start gap-3 border-b border-hairline py-3"><Mail className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Gmail compose drafts</div><div className="text-[11px] text-muted">Separate token, never merged with read-only. <code className="font-mono">npx jev gmail connect-compose</code></div></div><Check className="size-3.5 text-muted" /></div>
           <div className="flex items-start gap-3 border-b border-hairline py-3"><Twitter className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">X Browse MCP</div><div className="text-[11px] text-muted">Manual scans through the x-discover skill in OpenCode.</div></div><Check className="size-3.5 text-muted" /></div>
