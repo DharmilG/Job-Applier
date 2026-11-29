@@ -16,6 +16,7 @@ import { greenhouseSlug } from "./ats/greenhouse.js";
 import { leverSlug } from "./ats/lever.js";
 import { XOutreachFile, type OutreachEntry, type PublicPerson } from "./xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "./xDiscover.js";
+import { profileNameFromUrl } from "../outreach/findContacts.js";
 
 export type DorkPackName = "india_roles" | "global_remote";
 export type DorkResult = { url: string; title: string; snippet: string; pack: DorkPackName };
@@ -219,7 +220,7 @@ function companyOf(title: string, fallback: string): string {
 export function personOf(url: string, snippet: string): PublicPerson {
   const platform: PublicPerson["platform"] = /linkedin\.com/i.test(url) ? "linkedin" : /x\.com|twitter\.com/i.test(url) ? "x" : /github\.com/i.test(url) ? "github" : "website";
   const roleKind: PublicPerson["roleKind"] = /founder|ceo|cto/i.test(snippet) ? "founder" : /hr|recruit|talent|people/i.test(snippet) ? "hr" : /engineer|developer/i.test(snippet) ? "engineering" : "other";
-  const name = /^@?([\w-]+)/.exec(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "")?.[1] ?? platform;
+  const name = platform === "linkedin" ? profileNameFromUrl(url) ?? platform : /^@?([\w-]+)/.exec(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "")?.[1] ?? platform;
   return { name, roleKind, profileUrl: url, platform, sourceUrl: url };
 }
 

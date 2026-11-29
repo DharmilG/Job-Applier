@@ -59,6 +59,22 @@ function platformOf(url: string): z.infer<typeof PublicPerson>["platform"] | nul
   return null;
 }
 
+const NON_PERSON_SLUG = /^(en|de|fr|es|pt|it|company|companies|jobs?|about|people|posts|pulse|groups|dir|school|university|home)$/i;
+
+/** A real person slug from a profile URL; locale and directory paths are not people. */
+export function profileNameFromUrl(url: string): string | null {
+  try {
+    const parts = new URL(url).pathname.split("/").filter(Boolean);
+    const at = parts.findIndex((p) => p === "in" || p === "pub");
+    if (at < 0 || !parts[at + 1]) return null;
+    const slug = decodeURIComponent(parts[at + 1] ?? "");
+    if (slug.length < 3 || NON_PERSON_SLUG.test(slug) || /^[a-z]{2}(-[a-z]{2})?$/i.test(slug)) return null;
+    return slug.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  } catch {
+    return null;
+  }
+}
+
 /** Public team/profile links on the company's own pages. LinkedIn login walls are never opened. */
 export function extractPeople(html: string, sourceUrl: string): PublicPerson[] {
   const out = new Map<string, z.infer<typeof PublicPerson>>();
@@ -67,7 +83,9 @@ export function extractPeople(html: string, sourceUrl: string): PublicPerson[] {
     if (!/^https?:\/\//i.test(url)) continue;
     const platform = platformOf(url);
     if (!platform) continue;
-    const name = (m[2] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || new URL(url).pathname.split("/").filter(Boolean).pop() || platform;
+    const fromPath = platform === "linkedin" ? profileNameFromUrl(url) : null;
+    if (platform === "linkedin" && !fromPath) continue;
+    const name = (m[2] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || fromPath || new URL(url).pathname.split("/").filter(Boolean).pop() || platform;
     const roleKind: z.infer<typeof PublicPerson>["roleKind"] = /founder|ceo/i.test(name) ? "founder" : /hr|people|recruit|talent/i.test(name) ? "hr" : /engineer|developer/i.test(name) ? "engineering" : "other";
     if (!out.has(url)) out.set(url, { name, roleKind, profileUrl: url, platform, sourceUrl });
   }

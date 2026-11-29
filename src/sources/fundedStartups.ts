@@ -83,7 +83,7 @@ export function parseEntrackrHtml(html: string, source = "entrackr"): Article[] 
 /** Deterministic pre-filter: save model calls on stale or unrelated articles. */
 export function preFilterArticles(articles: Article[], now = new Date(), maxAgeDays = FUNDED.maxAgeDays): Article[] {
   return articles.filter((a) => {
-    if (isRoundup(a.title)) return false;
+    if (isRoundup(a.title, a.url)) return false;
     if (!KEYWORDS.test(a.title)) return false;
     if (!a.publishedAt) return true;
     const age = (now.getTime() - Date.parse(a.publishedAt)) / 86_400_000;
@@ -118,8 +118,9 @@ const FUNDING_VERB = /\b(raises?|secures?|bags?|snags?|closes?|lands?|nets?|gets
 const ROUNDUP = /^(weekly funding report|from .* to .*|funding galore|funding and acquisitions|startups? to watch|top \d+|this week in)/i;
 
 /** True for listicles and roundups that describe many companies, not one lead. */
-export function isRoundup(title: string): boolean {
-  return ROUNDUP.test(title.replace(STOP_PREFIX, "").trim());
+export function isRoundup(title: string, url = ""): boolean {
+  return ROUNDUP.test(title.replace(STOP_PREFIX, "").trim())
+    || /weekly[- ]funding|funding[- ]roundup|\/weekly\//i.test(url);
 }
 
 /** Company name from a headline or a verified domain, without trusting the rest of the article. */
@@ -255,9 +256,11 @@ export function upsertLead(s: Screened, domain: string | undefined, brief: Resea
   mutateOutreach((list) => {
     const key = domain ? normalizeDomain(domain) : "";
     const existing = list.entries.find((e) => {
+      // One article is one lead, even when two headlines resolve to different cleaned names.
+      const sameArticle = e.funding?.articleUrl === s.article.url || e.tweetUrl === s.article.url;
       const sameDomain = !!key && !!e.domain && normalizeDomain(e.domain) === key;
-      const sameCompany = !!e.company && e.company.trim().toLowerCase() === s.company.trim().toLowerCase();
-      return sameDomain || sameCompany;
+      const sameCompany = !!e.company && e.company.trim().toLowerCase() === s.company.trim().toLowerCase() && s.company.length > 3;
+      return sameArticle || sameDomain || sameCompany;
     });
     if (existing) {
       const older = existing.funding?.announcedAt ?? "";
