@@ -7,7 +7,7 @@ import { MemoryStore } from "../src/accounts/secrets.js";
 import { workday } from "../src/accounts/workday.js";
 import { GMAIL } from "../src/config.js";
 import { connect, disconnect, gmailClient, loadGmail, senderOf, toMail } from "../src/mail/gmail.js";
-import { candidatesForOutreach } from "../src/mail/status.js";
+import { candidatesForOutreach, isBounce } from "../src/mail/status.js";
 import type { OutreachEntry } from "../src/sources/xSchema.js";
 import { loadUsed, mailVerifier, queryFor, senderVerified, usable, whyNot, type Mail, type MailClient } from "../src/mail/verification.js";
 import { scrub } from "../src/util/redact.js";
@@ -297,5 +297,15 @@ describe("founder reply matching", () => {
     expect(candidatesForOutreach(mailBrief("jobs@examplelabs.invalid"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
     expect(candidatesForOutreach(mailBrief("random@elsewhere.invalid", "Alice"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
     expect(candidatesForOutreach(mailBrief("random@elsewhere.invalid", "Unknown", "Example Labs hiring"), [entry()]).map((e) => e.id)).toEqual(["t1"]);
+  });
+});
+
+describe("bounce detection stays read-only", () => {
+  const brief = (from: string, subject: string, snippet = "") => ({ id: "dsn-1", from, fromName: "Mail Delivery Subsystem", subject, snippet, receivedAt: Date.parse("2026-11-02T10:00:00Z") });
+  it("recognises DSN senders and phrases but not ordinary replies", () => {
+    expect(isBounce(brief("mailer-daemon@googlemail.com", "Delivery Status Notification"))).toBe(true);
+    expect(isBounce(brief("postmaster@example.invalid", "Undeliverable: hello"))).toBe(true);
+    expect(isBounce(brief("alice@example.invalid", "About the role", "550 5.1.1 Address not found"))).toBe(true);
+    expect(isBounce(brief("alice@example.invalid", "About the role", "Thanks for reaching out"))).toBe(false);
   });
 });

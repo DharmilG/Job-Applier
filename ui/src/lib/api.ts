@@ -49,7 +49,10 @@ export type Policy = {
   mode?: Mode;
   pace?: Pace;
   outreachSendEnabled?: boolean;
+  outreachAutoSend?: boolean;
   outreachDailyCap?: number;
+  outreachGapMs?: number[];
+  outreachMaxBouncesPerDay?: number;
   [key: string]: unknown;
 };
 
@@ -83,6 +86,12 @@ export type Analytics = {
   latency: { p50: number; p95: number; max: number; samples: number };
   cacheHitRate: number;
   xPrecision: { total: number; humans: number };
+  outreach: {
+    mxPassRate: number;
+    evalPassRate: number;
+    topRejections: { reason: string; count: number }[];
+    bySource: Record<string, { total: number; replies: number; bounced: number; replyRate: number; bounceRate: number }>;
+  };
 };
 
 export type OutreachView = {
@@ -93,6 +102,9 @@ export type OutreachView = {
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
+  mxStatus: string; mxCheckedAt: string;
+  draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  rfcMessageId: string;
   funding: FundingView | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;

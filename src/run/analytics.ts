@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { z } from "zod";
 import { PATHS } from "../config.js";
+import { XOutreachFile, type OutreachEntry } from "../sources/xSchema.js";
 import { withStore } from "../util/store.js";
 
 const DiscoverStat = z.object({ at: z.string(), collected: z.number(), preFiltered: z.number(), geoDropped: z.number(), rated: z.number(), queued: z.number(), jevCalls: z.number() });
@@ -31,13 +32,51 @@ function readLines(file: string): unknown[] {
   catch { return []; }
 }
 
+export type OutreachQuality = {
+  mxPassRate: number;
+  evalPassRate: number;
+  topRejections: { reason: string; count: number }[];
+  bySource: Record<string, { total: number; replies: number; bounced: number; replyRate: number; bounceRate: number }>;
+};
+
+/** Quality and conversion of stored outreach leads, grouped by how each lead was found. */
+export function outreachQuality(entries: OutreachEntry[]): OutreachQuality {
+  const checked = entries.filter((e) => e.mxStatus === "valid" || e.mxStatus === "invalid");
+  const evaluated = entries.filter((e) => e.draftEval);
+  const counts = new Map<string, number>();
+  for (const e of evaluated) {
+    if (e.draftEval?.passed) continue;
+    for (const reason of e.draftEval?.reasons ?? []) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  const topRejections = [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
+  const bySource: OutreachQuality["bySource"] = {};
+  for (const e of entries) {
+    const key = e.sourceKind;
+    const row = bySource[key] ?? { total: 0, replies: 0, bounced: 0, replyRate: 0, bounceRate: 0 };
+    row.total++;
+    if (e.status === "replied" || e.status === "interview") row.replies++;
+    if (e.status === "bounced") row.bounced++;
+    bySource[key] = row;
+  }
+  for (const row of Object.values(bySource)) {
+    row.replyRate = row.total ? row.replies / row.total : 0;
+    row.bounceRate = row.total ? row.bounced / row.total : 0;
+  }
+  return {
+    mxPassRate: checked.length ? checked.filter((e) => e.mxStatus === "valid").length / checked.length : 0,
+    evalPassRate: evaluated.length ? evaluated.filter((e) => e.draftEval?.passed).length / evaluated.length : 0,
+    topRejections, bySource,
+  };
+}
+
 /** Summary of local records for the compact dashboard sub-tab. */
-export function loadAnalytics(files: { stats?: string; feedback?: string; usage?: string; xEval?: string } = {}): {
+export function loadAnalytics(files: { stats?: string; feedback?: string; usage?: string; xEval?: string; outreach?: string } = {}): {
   runs: DiscoverStat[];
   feedback: FeedbackRecord[];
   latency: { p50: number; p95: number; max: number; samples: number };
   cacheHitRate: number;
   xPrecision: { total: number; humans: number };
+  outreach: OutreachQuality;
 } {
   const runs = z.array(DiscoverStat).parse(readLines(files.stats ?? PATHS.discoverStats).filter((v) => DiscoverStat.safeParse(v).success));
   const feedback = z.array(FeedbackSchema).parse(readLines(files.feedback ?? PATHS.feedback).filter((v) => FeedbackSchema.safeParse(v).success));
@@ -46,10 +85,13 @@ export function loadAnalytics(files: { stats?: string; feedback?: string; usage?
   const at = (q: number) => latencies.length ? latencies[Math.min(latencies.length - 1, Math.floor(q * (latencies.length - 1)))] ?? 0 : 0;
   const xLines = readLines(files.xEval ?? PATHS.xEval).filter((v): v is Record<string, unknown> => !!v && typeof v === "object");
   const humans = xLines.filter((v) => v.kind === "founder_or_hiring_manager" || v.kind === "recruiter").length;
+  const outreachFile = files.outreach ?? PATHS.outreach;
+  const leads = existsSync(outreachFile) ? XOutreachFile.safeParse(JSON.parse(readFileSync(outreachFile, "utf8"))) : null;
   return {
     runs, feedback,
     latency: { p50: at(0.5), p95: at(0.95), max: latencies.at(-1) ?? 0, samples: latencies.length },
     cacheHitRate: runs.length ? Math.max(0, 1 - runs.reduce((n, r) => n + r.jevCalls, 0) / Math.max(1, runs.reduce((n, r) => n + r.rated, 0))) : 0,
     xPrecision: { total: xLines.length, humans },
+    outreach: outreachQuality(leads?.success ? leads.data.entries : []),
   };
 }

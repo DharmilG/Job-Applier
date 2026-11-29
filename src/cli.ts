@@ -43,6 +43,7 @@ import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
 import { draftEmail } from "./outreach/draftEmail.js";
+import { runOutreach } from "./outreach/autoSend.js";
 import { XOutreachFile } from "./sources/xSchema.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
@@ -112,14 +113,29 @@ program
 
 program
   .command("dorks [pack]")
-  .description("Run a public search-dork pack: india_roles (default) or global_remote")
+  .description("Run a public search-dork pack: india_roles (default), global_remote or email_hiring")
   .option("--json", "print the routed counts as JSON")
   .action(async (pack: string | undefined, o: { json?: boolean }) => {
-    const name = pack === "global_remote" ? "global_remote" : "india_roles";
+    const name = pack === "global_remote" || pack === "email_hiring" ? pack : "india_roles";
     const { results, routed } = await runDorkPack(name);
     recordPackRun(name, { queued: routed.queued, companiesAdded: routed.slugs, outreachAdded: routed.leads, queriesUsed: 1 });
     if (o.json) return console.log(JSON.stringify({ pack: name, found: results.length, ...routed }, null, 2));
     console.log(`${name}: ${results.length} results · ${routed.queued} queued · ${routed.slugs} new boards · ${routed.leads} outreach leads`);
+  });
+
+program
+  .command("outreach [action]")
+  .description("Verify, eval and draft/send outreach leads: npx jev outreach run [--dry] [--count N]")
+  .option("--dry", "prepare drafts without sending")
+  .option("--count <n>", "process at most n leads", int)
+  .option("--json", "print the summary as JSON")
+  .action(async (action: string | undefined, o: { dry?: boolean; count?: number; json?: boolean }) => {
+    if (action !== "run") throw new Error("usage: npx jev outreach run [--dry] [--count N]");
+    const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}) });
+    if (o.json) return console.log(JSON.stringify(summary, null, 2));
+    console.log(`${summary.mode}${summary.autoSendEnabled ? " (auto-send on)" : " (draft only)"}: ${summary.considered} considered, ${summary.drafted} drafted, ${summary.sent} sent, ${summary.held.length} held.`);
+    for (const h of summary.held) console.log(`  held ${h.id}: ${h.reason}`);
+    if (summary.paused) console.log(`PAUSED: ${summary.paused}`);
   });
 
 program
@@ -388,6 +404,11 @@ program
     const verdicts = a.feedback.reduce<Record<string, number>>((m, f) => { m[f.verdict] = (m[f.verdict] ?? 0) + 1; return m; }, {});
     console.log(`Runs ${a.runs.length} · JEV p50 ${Math.round(a.latency.p50)}ms · p95 ${Math.round(a.latency.p95)}ms · samples ${a.latency.samples}`);
     console.log(`X precision ${a.xPrecision.humans}/${a.xPrecision.total} · feedback ${JSON.stringify(verdicts)}`);
+    console.log(`Outreach MX pass ${Math.round(a.outreach.mxPassRate * 100)}% · draft-eval pass ${Math.round(a.outreach.evalPassRate * 100)}%`);
+    console.log(`Top rejections: ${a.outreach.topRejections.map((r) => `${r.reason} (${r.count})`).join("; ") || "none"}`);
+    for (const [source, row] of Object.entries(a.outreach.bySource)) {
+      console.log(`  ${source}: ${row.total} leads · replied ${row.replies} (${Math.round(row.replyRate * 100)}%) · bounced ${row.bounced} (${Math.round(row.bounceRate * 100)}%)`);
+    }
   });
 
 program

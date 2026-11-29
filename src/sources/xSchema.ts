@@ -31,7 +31,7 @@ export const WatchAccount = z.object({
 export const XWatchlistFile = z.object({ version: z.literal(1).default(1), accounts: z.array(WatchAccount).default([]) });
 export type XWatchlistFile = z.infer<typeof XWatchlistFile>;
 
-export const OUTREACH_STATUSES = ["new", "emailed", "dmed", "replied", "interview", "ignored"] as const;
+export const OUTREACH_STATUSES = ["new", "emailed", "dmed", "replied", "interview", "ignored", "bounced"] as const;
 
 export const ROLE_KINDS = ["founder", "hr", "hiring", "engineering", "general"] as const;
 export const PublicContact = z.object({
@@ -73,12 +73,21 @@ export const EmailDraft = z.object({
 });
 export type EmailDraft = z.infer<typeof EmailDraft>;
 
+export const DraftEval = z.object({
+  passed: z.boolean(),
+  reasons: z.array(z.string()).default([]),
+  scores: z.record(z.string(), z.number()).default({}),
+  evaluatedAt: z.string(),
+});
+export type DraftEval = z.infer<typeof DraftEval>;
+
 export const FollowUpRecord = z.object({
   sentAt: z.string(),
   subject: z.string(),
   deliveryTier: z.enum(DELIVERY_TIERS),
   messageId: z.string().optional(),
   threadId: z.string().optional(),
+  rfcMessageId: z.string().optional(),
 });
 export type FollowUpRecord = z.infer<typeof FollowUpRecord>;
 
@@ -98,8 +107,12 @@ export const OutreachEntry = z.object({
   founderHandle: z.string().min(1),
   company: z.string().optional(),
   domain: z.string().optional(),
-  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post", "funded_radar"]).default("x"),
+  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post", "funded_radar", "local_company", "email_hiring"]).default("x"),
   funding: FundingInfo.optional(),
+  mxStatus: z.enum(["valid", "invalid", "unchecked"]).optional(),
+  mxCheckedAt: z.string().optional(),
+  draftEval: DraftEval.optional(),
+  rfcMessageId: z.string().optional(),
   email: z.string().optional(),
   dmMethod: z.string().optional(),
   contacts: z.array(PublicContact).default([]),

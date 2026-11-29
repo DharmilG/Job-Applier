@@ -77,7 +77,9 @@ export default function SettingsPage() {
             <Field label="Exact match threshold" value="0.85" />
             <Field label="Partial match threshold" value="0.55" />
             <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs"><span className="text-muted">Direct outreach sending (Tier 3)</span><Switch checked={!!policy.outreachSendEnabled} onCheckedChange={(v) => void savePolicy({ outreachSendEnabled: v })} /></div>
-            <div className="flex items-center justify-between gap-2 py-2 text-xs"><Label htmlFor="cap">Daily outreach cap</Label><Input id="cap" type="number" min={1} max={50} className="h-8 w-20" value={policy.outreachDailyCap ?? 10} onChange={(e) => void savePolicy({ outreachDailyCap: Math.max(1, Math.min(50, Number(e.target.value) || 1)) })} /></div>
+            <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs"><span className="text-muted">Automated cold email (outreachAutoSend)</span><Switch checked={!!policy.outreachAutoSend} onCheckedChange={(v) => void savePolicy({ outreachAutoSend: v })} /></div>
+            <p className="mb-2 text-[10px] leading-relaxed text-muted">Off by default. Sending also needs mode Auto or Hands-free, a Gmail compose connection, MX + draft-eval passes, and a 4–8 minute gap. Gmail Testing-mode tokens expire after 7 days: run <code className="font-mono">npx jev gmail connect-compose</code> again when asked.</p>
+            <div className="flex items-center justify-between gap-2 py-2 text-xs"><Label htmlFor="cap">Daily outreach cap</Label><Input id="cap" type="number" min={1} max={25} className="h-8 w-20" value={policy.outreachDailyCap ?? 12} onChange={(e) => void savePolicy({ outreachDailyCap: Math.max(1, Math.min(25, Number(e.target.value) || 1)) })} /></div>
             <div className="mt-3 rounded-md border border-hairline bg-surface p-3">
               <div className="mb-1 flex items-center gap-2"><MonitorSmartphone className="size-3.5" /><span className="section-label">Windows Task Scheduler</span></div>
               <div className="text-[11px] text-soft">Status: {automation?.schedule?.on ? `on at ${automation.schedule.at}` : "not installed"} · next {automation?.schedule?.next ? new Date(automation.schedule.next).toLocaleString() : "—"}</div>
@@ -131,6 +133,25 @@ export default function SettingsPage() {
               <div className="mt-3 font-mono text-[10px] text-muted">npx jev eval --json</div>
             </CardContent></Card>
           </div>
+          <Card>
+            <CardHeader><CardTitle>Outreach Quality &amp; Source Reply Rates</CardTitle></CardHeader>
+            <CardContent>
+              <div className="grid gap-x-4 sm:grid-cols-2">
+                <Field label="MX pass rate" value={`${Math.round((analytics?.outreach.mxPassRate ?? 0) * 100)}%`} tone="good" />
+                <Field label="Draft-eval pass rate" value={`${Math.round((analytics?.outreach.evalPassRate ?? 0) * 100)}%`} tone="dark" />
+              </div>
+              <div className="mt-2 text-[10px] text-muted">Top holds: {analytics?.outreach.topRejections.length ? analytics.outreach.topRejections.map((r) => `${r.reason} (${r.count})`).join(" · ") : "none"}</div>
+              <table className="mt-3 w-full text-left text-[11px]">
+                <thead className="text-[10px] uppercase tracking-wide text-muted"><tr><th className="py-1">Source</th><th className="py-1 text-right">Leads</th><th className="py-1 text-right">Replies</th><th className="py-1 text-right">Bounces</th></tr></thead>
+                <tbody>
+                  {Object.entries(analytics?.outreach.bySource ?? {}).map(([source, row]) => (
+                    <tr key={source} className="border-t border-hairline"><td className="py-1">{source.replace(/_/g, " ")}</td><td className="py-1 text-right font-mono tabular">{row.total}</td><td className="py-1 text-right font-mono tabular">{row.replies} · {Math.round(row.replyRate * 100)}%</td><td className="py-1 text-right font-mono tabular">{row.bounced} · {Math.round(row.bounceRate * 100)}%</td></tr>
+                  ))}
+                  {!Object.keys(analytics?.outreach.bySource ?? {}).length && <tr><td colSpan={4} className="py-3 text-center text-muted">No outreach recorded yet.</td></tr>}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
     </div>

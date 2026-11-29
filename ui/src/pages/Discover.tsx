@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Building2, ChevronRight, FileSpreadsheet, Globe2, Plus, Radar, Search, Sparkles, Twitter } from "lucide-react";
+import { Building2, ChevronRight, FileSpreadsheet, Globe2, Mail, Plus, Radar, Search, Sparkles, Twitter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -37,7 +37,7 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
     return found ? { at: found.startedAt, found: Array.isArray(found.result) ? found.result.length : null } : null;
   }, [status?.jobs]);
 
-  type Routed = { queued?: number; companiesAdded?: number; outreachAdded?: number; peopleAdded?: number; skipped?: number; queriesUsed?: number };
+  type Routed = { queued?: number; companiesAdded?: number; outreachAdded?: number; peopleAdded?: number; skipped?: number; queriesUsed?: number; leads?: number };
   const [routed, setRouted] = useState<Record<string, Routed>>({});
   const [ranAt, setRanAt] = useState<Record<string, string>>({});
   useJobEvents((event) => {
@@ -50,8 +50,8 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
 
   const search = status?.search;
   const providerLabel = search?.provider === "serper" ? "Serper" : search?.provider === "tavily" ? "Tavily" : "SearXNG";
-  const runPack = async (pack: "india_roles" | "global_remote") => {
-    try { await api.post("/api/discover/dorks", { pack }); notify(`${pack === "india_roles" ? "India Roles" : "Global Remote"} scan started`, "ok"); await refresh(); }
+  const runPack = async (pack: "india_roles" | "global_remote" | "email_hiring") => {
+    try { await api.post("/api/discover/dorks", { pack }); notify(`${pack === "india_roles" ? "India Roles" : pack === "email_hiring" ? "Direct Email Hiring" : "Global Remote"} scan started`, "ok"); await refresh(); }
     catch (e) { notify(errorText(e), "warn"); }
   };
   const runFunded = async () => {
@@ -112,6 +112,10 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
               <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Global / APAC Remote Pack</div><div className="font-mono text-[10px] tabular text-muted">strict non-US-locked remote · {summary("global_remote")}{lastAt("global_remote") ? ` · ${date(lastAt("global_remote"))}` : ""}</div></div>
               <Button size="sm" onClick={() => void runPack("global_remote")}><Globe2 className="size-3.5" /> Scan</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Direct Email Hiring</div><div className="font-mono text-[10px] tabular text-muted">send-your-resume posts · {summary("email_hiring")}{lastAt("email_hiring") ? ` · ${date(lastAt("email_hiring"))}` : ""}</div></div>
+              <Button size="sm" onClick={() => void runPack("email_hiring")}><Mail className="size-3.5" /> Scan</Button>
             </div>
           </div>
         </Card>

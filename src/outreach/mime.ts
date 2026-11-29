@@ -1,5 +1,5 @@
 /** Pure-Node RFC 2822 multipart MIME for the Gmail API. No mail dependency, no secrets in logs. */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 
 export type MimeAttachment = { filename: string; data: Buffer; contentType?: string };
@@ -11,7 +11,14 @@ export type MimeInput = {
   attachment?: MimeAttachment;
   inReplyTo?: string;
   references?: string;
+  /** A previously persisted RFC 2822 Message-ID, so follow-ups can thread reliably. */
+  messageId?: string;
 };
+
+/** A stable RFC 2822 Message-ID from a lead id and recipient, stored so follow-ups can reference it. */
+export function messageIdFor(seed: string, domain = "jev.local"): string {
+  return `<${createHash("sha1").update(seed).digest("hex").slice(0, 24)}@${domain}>`;
+}
 
 /** A header value may never contain a line break, whatever the writer produced. */
 export function header(value: string): string {
@@ -28,7 +35,7 @@ export function buildMime(input: MimeInput): { raw: string; rawBase64Url: string
   const to = header(input.to);
   const subject = header(input.subject);
   const boundary = `jev_${randomBytes(12).toString("hex")}`;
-  const messageId = `<${Date.now()}.${randomBytes(8).toString("hex")}@jev.local>`;
+  const messageId = header(input.messageId ?? `<${Date.now()}.${randomBytes(8).toString("hex")}@jev.local>`);
   const lines = [
     ...(input.from ? [`From: ${header(input.from)}`] : []),
     `To: ${to}`,

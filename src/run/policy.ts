@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { DAILY, DISCOVER, PATHS } from "../config.js";
+import { DAILY, DISCOVER, OUTREACH, PATHS } from "../config.js";
 import type { QueueEntry } from "../jobs/queue.js";
 
 export const Policy = z.object({
@@ -24,8 +24,14 @@ export const Policy = z.object({
   pace: z.enum(["careful", "steady", "fast"]).optional(),
   /** Never on by default: a separate opt-in for direct outreach email sending. */
   outreachSendEnabled: z.boolean().default(false),
+  /** Separate switch for automated cold-email sending. Never on by default. */
+  outreachAutoSend: z.boolean().default(false),
   /** Hard cap for Tier 3 sends per local day. */
-  outreachDailyCap: z.number().int().min(1).max(50).default(10),
+  outreachDailyCap: z.number().int().min(1).max(25).default(12),
+  /** Jittered gap between automated sends. */
+  outreachGapMs: z.array(z.number().int().nonnegative()).length(2).default([...OUTREACH.autoSendGapMs]),
+  /** Stop automated sending for the day after this many bounces. */
+  outreachMaxBouncesPerDay: z.number().int().min(1).max(10).default(OUTREACH.maxBouncesPerDay),
   /** Let an exact match be sent without a person at the keyboard. Off by default. */
   autoApprove: z.boolean().default(false),
   /** The weakest band auto-approve may send. */

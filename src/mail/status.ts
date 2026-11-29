@@ -24,6 +24,16 @@ export interface BriefClient {
   brief(id: string): Promise<MailBrief>;
 }
 
+/** Delivery-status senders and phrases. Only sender, subject and Gmail's preview are inspected. */
+const BOUNCE_SENDER = /^(mailer-daemon|postmaster)@/i;
+const BOUNCE_PHRASE = /delivery status notification|delivery failure|address not found|mail delivery failed|undeliverable|550 5\.1\.1|status: 5\.\d\.\d/i;
+
+/** A bounce or DSN notification, never a real reply. The body is not read. */
+export function isBounce(mail: Pick<MailBrief, "from" | "subject" | "snippet">): boolean {
+  const sender = addressOf(mail.from);
+  return BOUNCE_SENDER.test(sender) || BOUNCE_PHRASE.test(`${mail.subject} ${mail.snippet}`);
+}
+
 const RULES: [Response, RegExp][] = [
   // Each of these says no in so many words. "We have decided to proceed" and "we are reviewing other candidates" do not.
   ["rejection", /unfortunately|regret to inform|\bnot (?:be )?(?:moving|proceeding|going) forward|decided (?:not to|to not|against) (?:mov|proceed|continu|go|pursu)|(?:move|moving|proceed|proceeding|go|going) (?:forward|ahead) with (?:an)?other (?:candidate|applicant)s?|pursu(?:e|ing) other (?:candidate|applicant)s|\b(?:not|n['’]t) (?:been )?selected\b|will not be (?:moving|proceeding|continuing)|no longer (?:under consideration|being considered)|position has been filled|unable to offer/i],
@@ -100,7 +110,7 @@ function byTitle(mail: MailBrief, entries: QueueEntry[]): QueueEntry | null {
   return named.length === 1 ? (named[0] as QueueEntry) : null;
 }
 
-export type Placed = { mail: MailBrief; kind: Response | null; entry: QueueEntry | null; sure: boolean; why: string; outreachId?: string | undefined };
+export type Placed = { mail: MailBrief; kind: Response | null; entry: QueueEntry | null; sure: boolean; why: string; outreachId?: string | undefined; bounce?: boolean | undefined };
 
 const Seen = z.object({
   /** Emails already looked at, so each is read once. */
@@ -172,6 +182,12 @@ export async function readInbox(client: BriefClient, jev: JevClient | null, entr
     const mail = await client.brief(id);
     const candidates = candidatesFor(mail, applied);
     const founders = candidatesForOutreach(mail, o.outreach ?? []);
+    // A bounce is not a reply. It settles only the outreach lead whose address or thread it names.
+    if (isBounce(mail)) {
+      for (const founder of founders) out.push({ mail, kind: null, entry: null, sure: true, why: "delivery bounce", outreachId: founder.id, bounce: true });
+      if (!founders.length) out.push({ mail, kind: null, entry: null, sure: true, why: "delivery bounce with no matching lead" });
+      continue;
+    }
     // An email that names no application and no founder is not a reply to anything we track.
     if (!candidates.length && !founders.length) {
       out.push({ mail, kind: null, entry: null, sure: true, why: "it names no company you applied to or founder you contacted" });

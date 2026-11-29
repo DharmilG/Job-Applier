@@ -24,6 +24,9 @@ export type OutreachView = {
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
+  mxStatus: string; mxCheckedAt: string;
+  draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  rfcMessageId: string;
   funding: FundingInfo | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
@@ -79,6 +82,8 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       researchBrief: e.researchBrief ? `${e.researchBrief.companySummary} ${e.researchBrief.productNotes}`.trim().slice(0, 400) : "",
       resumeVariant: e.resumeVariant, draftSubject: e.draft?.subject ?? "", draftBody: e.draft?.body ?? "", draftApproved: e.draft?.approved ?? false,
       sendStatus: e.sendStatus, followUpCount: e.followUpCount, lastContactedAt: e.lastContactedAt ?? "", threadId: e.threadId ?? "",
+      mxStatus: e.mxStatus ?? "unchecked", mxCheckedAt: e.mxCheckedAt ?? "",
+      draftEval: e.draftEval ?? null, rfcMessageId: e.rfcMessageId ?? "",
       funding: e.funding ?? null,
       followUps: e.followUps.map((f) => ({ sentAt: f.sentAt, subject: f.subject, deliveryTier: f.deliveryTier, ...(f.messageId ? { messageId: f.messageId } : {}), ...(f.threadId ? { threadId: f.threadId } : {}) })),
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,

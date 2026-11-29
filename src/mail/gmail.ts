@@ -228,10 +228,19 @@ export function connectCompose(store: SecretStore, opts: Parameters<typeof conne
   });
 }
 
+/** Testing-mode refresh tokens expire after 7 days; this is the one actionable message. */
+export const COMPOSE_TOKEN_EXPIRED = "Gmail compose token expired (7-day Testing limit) — run npx jev gmail connect-compose";
+
 export type ComposeClient = {
   createDraft(rawBase64Url: string, threadId?: string): Promise<{ id: string; messageId: string }>;
   sendMessage(rawBase64Url: string, threadId?: string): Promise<{ id: string; threadId: string }>;
 };
+
+/** True when a Gmail error is the 7-day Testing-mode refresh-token expiry. */
+export function isComposeTokenError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  return /invalid_grant|expired|withdrawn|\b401\b/i.test(text);
+}
 
 /** A compose-scoped Gmail client. Null when the person has not connected compose access. */
 export function gmailComposeClient(store: SecretStore, opts: { file?: string; fetcher?: Fetch } = {}): ComposeClient | null {
@@ -244,14 +253,20 @@ export function gmailComposeClient(store: SecretStore, opts: { file?: string; fe
       const refresh = store.get(GMAIL.composeRefreshTokenItem);
       const secret = store.get(GMAIL.clientSecretItem);
       if (!refresh || !secret) throw new Error("Gmail compose is not connected. Connect it: npx jev gmail connect-compose");
-      const reply = await token(fetcher, { grant_type: "refresh_token", refresh_token: refresh.reveal(), client_id: gmail.clientId, client_secret: secret.reveal() });
+      let reply: z.infer<typeof TokenReply>;
+      try {
+        reply = await token(fetcher, { grant_type: "refresh_token", refresh_token: refresh.reveal(), client_id: gmail.clientId, client_secret: secret.reveal() });
+      } catch (err) {
+        if (isComposeTokenError(err)) throw new Error(COMPOSE_TOKEN_EXPIRED);
+        throw err;
+      }
       access = { token: new Secret(reply.access_token), until: Date.now() + (reply.expires_in - 60) * 1000 };
     }
     return `Bearer ${access.token.reveal()}`;
   };
   const post = async (url: string, body: unknown) => {
     const res = await fetcher(url, { method: "POST", headers: { authorization: await bearer(), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(GMAIL.timeoutMs) });
-    if (!res.ok) throw new Error(`Gmail did not answer (${res.status})`);
+    if (!res.ok) throw new Error(res.status === 401 ? COMPOSE_TOKEN_EXPIRED : `Gmail did not answer (${res.status})`);
     return z.object({ id: z.string(), threadId: z.string().optional() }).parse(await res.json());
   };
   return {

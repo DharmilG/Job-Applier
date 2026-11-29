@@ -5,12 +5,12 @@ import { localDay } from "../run/daily.js";
 import { loadPolicy } from "../run/policy.js";
 import { loadProfile } from "../profile/schema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
-import { buildMime } from "./mime.js";
+import { buildMime, messageIdFor } from "./mime.js";
 import { gmailComposeClient, type ComposeClient } from "../mail/gmail.js";
 import { defaultStore, type SecretStore } from "../accounts/secrets.js";
 
 export type DeliveryTier = "tier1_manual" | "tier2_draft" | "tier3_send";
-export type DeliveryInput = { id: string; tier: DeliveryTier; to: string; subject: string; body: string; markSent?: boolean | undefined; inReplyTo?: string | undefined; references?: string | undefined };
+export type DeliveryInput = { id: string; tier: DeliveryTier; to: string; subject: string; body: string; markSent?: boolean | undefined; inReplyTo?: string | undefined; references?: string | undefined; rfcMessageId?: string | undefined };
 export type DeliveryResult = { tier: DeliveryTier; composeUrl?: string; messageId?: string; threadId?: string; attachments: string[] };
 
 type DeliveryDeps = { store?: SecretStore; compose?: ComposeClient | null; now?: () => Date };
@@ -43,6 +43,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   if (!lead) throw new Error(`No outreach lead ${input.id}`);
   const recipient = input.to || lead.email || lead.contacts.find((c) => c.roleKind !== "general")?.email || "";
   if (!recipient) throw new Error("no public email for this lead; add one first");
+  const rfcMessageId = input.rfcMessageId ?? messageIdFor(`${input.id}|${recipient}|${lead.followUps.length}|${input.tier}`);
   const attach = attachmentPath(lead.resumeVariant);
   const attachments = existsSync(attach.path) ? [attach.filename] : [];
   const data = attachments.length ? readFileSync(attach.path) : undefined;
@@ -55,8 +56,9 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
         e.sendStatus = "sent";
         e.lastContactedAt = at;
         e.updatedAt = at;
+        e.rfcMessageId ??= rfcMessageId;
         e.followUpCount += 1;
-        e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier1_manual" });
+        e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier1_manual", rfcMessageId });
       }, files);
     }
     return { tier: input.tier, composeUrl: composeLink(recipient, input.subject, input.body), attachments };
@@ -64,7 +66,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
 
   const policy = loadPolicy(files.policy);
   if (input.tier === "tier3_send") {
-    if (!policy?.outreachSendEnabled) throw new Error("direct outreach sending is off. Set outreachSendEnabled in data/policy.json to opt in.");
+    if (!policy?.outreachSendEnabled && !policy?.outreachAutoSend) throw new Error("direct outreach sending is off. Set outreachSendEnabled or outreachAutoSend in data/policy.json to opt in.");
     if (!lead.draft?.approved) throw new Error("approve this email before sending it");
     const today = localDay(now());
     const sentToday = lead.followUps.filter((f) => f.sentAt.slice(0, 10) === today && f.deliveryTier === "tier3_send").length;
@@ -74,7 +76,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   const client = deps.compose !== undefined ? deps.compose : gmailComposeClient(deps.store ?? defaultStore());
   if (!client) throw new Error("Gmail compose is not connected. Connect it: npx jev gmail connect-compose");
   const mime = buildMime({
-    to: recipient, subject: input.subject, body: input.body,
+    to: recipient, subject: input.subject, body: input.body, messageId: rfcMessageId,
     ...(data ? { attachment: { filename: attach.filename, data, contentType: "application/pdf" } } : {}),
     ...(input.inReplyTo ? { inReplyTo: input.inReplyTo, references: input.references ?? input.inReplyTo } : {}),
   });
@@ -84,6 +86,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
     record(input.id, (e) => {
       e.draftId = draft.id;
       e.threadId = draft.messageId || e.threadId;
+      e.rfcMessageId = mime.messageId;
       e.sendStatus = "drafted";
       e.updatedAt = at;
     }, files);
@@ -96,8 +99,9 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
     e.lastContactedAt = at;
     e.updatedAt = at;
     e.threadId = sent.threadId || e.threadId;
+    e.rfcMessageId = mime.messageId;
     e.followUpCount += 1;
-    e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier3_send", messageId: sent.id, threadId: sent.threadId });
+    e.followUps.push({ sentAt: at, subject: input.subject, deliveryTier: "tier3_send", messageId: sent.id, threadId: sent.threadId, rfcMessageId: mime.messageId });
   }, files);
   return { tier: input.tier, messageId: sent.id, threadId: sent.threadId, attachments };
 }

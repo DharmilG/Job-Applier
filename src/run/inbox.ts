@@ -8,10 +8,13 @@ import { loadRows, saveRows, upsertEntry } from "../log/csv.js";
 import { dayOfMail, mutateInbox, outcomeOf, type Placed } from "../mail/status.js";
 import { withStore } from "../util/store.js";
 import { mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
+import type { MailBrief } from "../mail/status.js";
+import { recordBounce } from "../outreach/autoSend.js";
+import { loadPolicy } from "./policy.js";
 
 type Reply = { id: string; kind: Response; receivedAt: number; subject: string };
 /** Where the records are. Only a test names other files. */
-export type RecordFiles = { queue?: string; rows?: string; inbox?: string; outreach?: string; outreachCsv?: string };
+export type RecordFiles = { queue?: string; rows?: string; inbox?: string; outreach?: string; outreachCsv?: string; pauses?: string; policy?: string };
 
 /**
  * Adds one reply to an application's history and works out where the application stands now.
@@ -53,12 +56,39 @@ export function recordOutreachReply(id: string, r: { id: string; kind: Response;
   return found;
 }
 
-export type InboxSummary = { recorded: { company: string; title: string; kind: Response; settled: boolean }[]; outreach: string[]; toConfirm: number; ignored: number };
+/** Marks a lead bounced from a DSN and pauses automated sending after the daily bounce limit. */
+export function recordOutreachBounce(id: string, mail: MailBrief, files: RecordFiles = {}): boolean {
+  let found = false;
+  const entries = mutateOutreach((list) => {
+    const entry = list.entries.find((e) => e.id === id);
+    if (!entry || entry.replyMessageId === mail.id) return list.entries;
+    found = true;
+    entry.status = "bounced";
+    entry.replyMessageId = mail.id;
+    entry.replyAt = new Date(mail.receivedAt).toISOString();
+    entry.replyKind = "bounce";
+    entry.replySnippet = mail.snippet.slice(0, 240);
+    entry.updatedAt = entry.replyAt;
+    return list.entries;
+  }, files.outreach);
+  saveOutreachCsv(entries, files.outreachCsv);
+  if (found) {
+    const policy = loadPolicy(files.policy);
+    recordBounce(new Date(mail.receivedAt), policy?.outreachMaxBouncesPerDay, files.pauses);
+  }
+  return found;
+}
+
+export type InboxSummary = { recorded: { company: string; title: string; kind: Response; settled: boolean }[]; outreach: string[]; toConfirm: number; ignored: number; bounced?: string[] | undefined };
 
 /** Records every reply the tool is sure of, keeps the unsure ones for the person, and remembers each email so it is read once. */
 export function recordReplies(placed: Placed[], files: RecordFiles = {}): InboxSummary {
-  const out: InboxSummary = { recorded: [], outreach: [], toConfirm: 0, ignored: 0 };
+  const out: InboxSummary = { recorded: [], outreach: [], toConfirm: 0, ignored: 0, bounced: [] };
   for (const p of placed) {
+    if (p.bounce && p.outreachId) {
+      if (recordOutreachBounce(p.outreachId, p.mail, files)) out.bounced = [...(out.bounced ?? []), p.outreachId];
+      continue;
+    }
     if (p.sure && p.kind && (p.entry || p.outreachId)) {
       if (p.entry) {
         const wasUnknown = p.entry.status === "submission_unknown";
@@ -96,5 +126,6 @@ export function formatInbox(s: InboxSummary): string {
   const words: Record<Response, string> = { confirmation: "received your application", rejection: "said no", assessment: "sent an assessment", interview: "asked for an interview", offer: "made an offer" };
   const lines = s.recorded.map((r) => `  ${r.company} | ${r.title}: ${words[r.kind]}${r.settled ? " (this settles an application that was clicked and not confirmed)" : ""}`);
   if (s.outreach.length) lines.push(`  ${s.outreach.length} founder outreach reply(ies) recorded in /report.`);
+  if (s.bounced?.length) lines.push(`  ${s.bounced.length} bounced outreach lead(s); automated sending pauses at the daily limit.`);
   return [`${s.recorded.length} repl${s.recorded.length === 1 ? "y" : "ies"} recorded, ${s.outreach.length} founder reply(ies), ${s.toConfirm} for you to confirm, ${s.ignored} not about your applications.`, ...lines, ...(s.toConfirm ? ["  Confirm the unsure ones in the dashboard: /report"] : [])].join("\n");
 }

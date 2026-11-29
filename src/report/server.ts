@@ -28,6 +28,9 @@ import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
 import { checkDraft, draftEmail } from "../outreach/draftEmail.js";
 import { deliver } from "../outreach/delivery.js";
+import { verifyOutreachTarget } from "../outreach/verify.js";
+import { evalOutreachDraft } from "../outreach/evalDraft.js";
+import { runOutreach } from "../outreach/autoSend.js";
 import { findPeopleFor, loadDiscoverMeta, recordPackRun, runDorkPack, searchStatus } from "../sources/searchDorks.js";
 import { runFundedRadar } from "../sources/fundedStartups.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
@@ -304,7 +307,7 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         return json(res, { ok: true });
       }
       if (url.pathname === "/api/discover/dorks") {
-        const p = z.object({ pack: z.enum(["india_roles", "global_remote"]).default("india_roles") }).safeParse(body);
+        const p = z.object({ pack: z.enum(["india_roles", "global_remote", "email_hiring"]).default("india_roles") }).safeParse(body);
         if (!p.success) return bad(p.error);
         const job = startJob("dorks", async () => {
           const { results, routed } = await runDorkPack(p.data.pack);
@@ -457,6 +460,46 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
           });
           saveOutreachCsv(loadOutreach().entries);
           return brief;
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/verify") {
+        const p = z.object({ id: z.string().min(1).max(64) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const all = loadOutreach().entries;
+        const lead = all.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const result = await verifyOutreachTarget(lead, all);
+        mutateOutreach((list) => {
+          const e = list.entries.find((x) => x.id === p.data.id);
+          if (e) { e.mxStatus = result.mxStatus; e.mxCheckedAt = new Date().toISOString(); }
+          return list.entries;
+        });
+        saveOutreachCsv(loadOutreach().entries);
+        return json(res, result);
+      }
+      if (url.pathname === "/api/outreach/eval") {
+        const p = z.object({ id: z.string().min(1).max(64) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        if (!lead.draft) return send(res, 400, "text/plain", "write a draft for this lead first");
+        let jev: JevClient;
+        try { jev = new JevClient(); }
+        catch (err) { return send(res, 400, "text/plain", err instanceof Error ? err.message : String(err)); }
+        const draftEval = await evalOutreachDraft(lead, loadProfile(), jev);
+        return json(res, { ok: true, draftEval });
+      }
+      if (url.pathname === "/api/outreach/run") {
+        const p = z.object({ dry: z.boolean().default(false), count: z.number().int().min(1).max(25).optional() }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("outreach", async () => {
+          const summary = await runOutreach({
+            ...(p.data.dry ? { dry: true } : {}),
+            ...(p.data.count !== undefined ? { count: p.data.count } : {}),
+          });
+          emit({ type: "job", jobId: job.id, state: "outreach complete", counts: { drafted: summary.drafted, sent: summary.sent, held: summary.held.length }, at: new Date().toISOString() });
+          return summary;
         });
         return json(res, { ok: true, jobId: job.id });
       }

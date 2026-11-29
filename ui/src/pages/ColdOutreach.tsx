@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ExternalLink, StatusBadge } from "@/components/Status";
+import { ExternalLink, StatusBadge, StatusDot, type Tone } from "@/components/Status";
 import { useDashboard, useJobEvents } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
 import { api, errorText, type OutreachView } from "@/lib/api";
@@ -20,7 +20,12 @@ const SORTS = [
   { value: "score", label: "Score" },
   { value: "status", label: "Status" },
 ] as const;
-const STATUSES = ["", "new", "emailed", "dmed", "replied", "interview", "ignored"] as const;
+const STATUSES = ["", "new", "emailed", "dmed", "replied", "interview", "ignored", "bounced"] as const;
+
+/** A monochrome badge whose only colour is the 6px muted status dot. */
+function TinyBadge({ label, tone }: { label: string; tone: Tone }) {
+  return <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-soft"><StatusDot tone={tone} />{label}</span>;
+}
 
 export default function ColdOutreach() {
   const { outreach, watchlist, profile, refresh } = useDashboard();
@@ -29,6 +34,7 @@ export default function ColdOutreach() {
   const [sort, setSort] = useState<string>("updated");
   const [status, setStatus] = useState<string>("");
   const [fundedOnly, setFundedOnly] = useState(false);
+  const [emailOnly, setEmailOnly] = useState(false);
   const [leads, setLeads] = useState<OutreachView[]>(outreach);
   const [selectedId, setSelectedId] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -42,10 +48,10 @@ export default function ColdOutreach() {
   useEffect(() => {
     let live = true;
     void api.get<OutreachView[]>(`/api/outreach?sort=${sort}&status=${encodeURIComponent(status)}`)
-      .then((list) => { if (live) setLeads(fundedOnly ? list.filter((l) => !!l.funding) : list); })
-      .catch(() => { if (live) setLeads(fundedOnly ? outreach.filter((l) => !!l.funding) : outreach); });
+      .then((list) => { if (live) setLeads(list.filter((l) => (!fundedOnly || !!l.funding) && (!emailOnly || l.sourceKind === "email_hiring"))); })
+      .catch(() => { if (live) setLeads(outreach.filter((l) => (!fundedOnly || !!l.funding) && (!emailOnly || l.sourceKind === "email_hiring"))); });
     return () => { live = false; };
-  }, [sort, status, outreach, fundedOnly]);
+  }, [sort, status, outreach, fundedOnly, emailOnly]);
 
   const findPeople = (lead: OutreachView) => void run("/api/outreach/find-people", { id: lead.id }, "Finding people");
   const setDomain = (lead: OutreachView) => {
@@ -57,6 +63,7 @@ export default function ColdOutreach() {
   const selected = useMemo(() => leads.find((l) => l.id === selectedId) ?? leads[0] ?? null, [leads, selectedId]);
   const policy = profile?.policy ?? {};
   const cap = policy.outreachDailyCap ?? 10;
+  const autoBatch = !!policy.outreachAutoSend && (policy.mode === "auto" || policy.mode === "hands_free");
   const tier3Ready = !!policy.outreachSendEnabled && !!selected?.draftApproved;
   const limit = draft.kind === "initial" ? 160 : 90;
   const count = words(draft.body);
@@ -102,8 +109,11 @@ export default function ColdOutreach() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="page-title">Cold Outreach</h1><p className="mt-0.5 text-xs text-muted">Public contacts only. Nothing is sent without your action.</p></div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => void run("/api/inbox/check", {}, "Reply check")}><Check className="size-3.5" /> Check Replies</Button>
+          <Button size="sm" onClick={() => void run("/api/outreach/run", { dry: false }, autoBatch ? "Auto-send batch" : "Draft batch")}>
+            {autoBatch ? `Auto-Send Batch · ${cap}/day` : "Draft Batch (Manual)"}
+          </Button>
           <Button size="sm" variant="default" onClick={() => setAddOpen(true)}><Plus className="size-3.5" /> Add Startup / Paste Domains</Button>
         </div>
       </div>
@@ -116,6 +126,7 @@ export default function ColdOutreach() {
             <Select value={sort} onValueChange={setSort}><SelectTrigger className="w-44"><SelectValue /></SelectTrigger><SelectContent>{SORTS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select>
             <Select value={status} onValueChange={setStatus}><SelectTrigger className="w-36"><SelectValue placeholder="All statuses" /></SelectTrigger><SelectContent>{STATUSES.map((s) => <SelectItem key={s || "all"} value={s}>{s || "All statuses"}</SelectItem>)}</SelectContent></Select>
             <Button size="sm" variant={fundedOnly ? "default" : "outline"} onClick={() => setFundedOnly((v) => !v)}>Funded</Button>
+            <Button size="sm" variant={emailOnly ? "default" : "outline"} onClick={() => setEmailOnly((v) => !v)}>Email Hiring</Button>
             {jobState && <span className="font-mono text-[10px] tabular text-muted">{jobState}</span>}
             <span className="ml-auto text-[11px] text-muted">{leads.length} leads · no automatic overdue flags</span>
           </Card>
@@ -135,6 +146,10 @@ export default function ColdOutreach() {
                       )}
                       {!l.domain && <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted">Domain unverified</span>}
                       {l.sourceKind !== "x" && <span className="text-[10px] text-muted">{l.sourceKind.replace(/_/g, " ")}</span>}
+                      {l.mxStatus === "valid" && <TinyBadge label="MX valid" tone="good" />}
+                      {l.mxStatus === "invalid" && <TinyBadge label="MX invalid" tone="warn" />}
+                      {l.draftEval && <TinyBadge label={l.draftEval.passed ? "Eval Pass" : "Eval Hold"} tone={l.draftEval.passed ? "good" : "warn"} />}
+                      {l.status === "bounced" && <TinyBadge label="Bounced" tone="warn" />}
                     </div>
                     <div className="mt-1 text-[11px] text-muted">{l.domain || l.founderHandle} · {l.roleSummary || "no role note"} · follow-ups <span className="font-mono tabular">{l.followUpCount}</span> · updated {date(l.updatedAt)}</div>
                     {l.funding && (
@@ -208,6 +223,8 @@ export default function ColdOutreach() {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => void generate("initial")}><MailPlus className="size-3.5" /> Generate Draft</Button>
                   <Button size="sm" onClick={() => void generate("followup")}>Draft Follow-up</Button>
+                  <Button size="sm" onClick={() => void run("/api/outreach/verify", { id: selected.id }, "MX verification")}>Verify MX</Button>
+                  <Button size="sm" onClick={() => void run("/api/outreach/eval", { id: selected.id }, "Draft eval")}>Eval Draft</Button>
                   <Button size="sm" onClick={() => void saveEdits()}>Save Edits</Button>
                   <label className="ml-auto flex items-center gap-2 text-[11px] text-muted"><Switch checked={draft.approved} onCheckedChange={(v) => setDraft((d) => ({ ...d, approved: v }))} /> Approve Draft</label>
                 </div>

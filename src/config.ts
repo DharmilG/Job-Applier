@@ -85,6 +85,8 @@ export const PATHS = {
   /** Per-run filter funnel and inline feedback, both git-ignored. */
   discoverStats: path.join(ROOT, "data", "runs", "discover-stats.jsonl"),
   feedback: path.join(ROOT, "data", "runs", "feedback.jsonl"),
+  mxCache: path.join(ROOT, "data", "cache", "mx.json"),
+  outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
   chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),
@@ -666,6 +668,12 @@ export const OUTREACH = {
   dailyCap: 10,
   gapMs: 60_000,
   composeLink: "https://mail.google.com/mail/?view=cm",
+  /** Paced automated cold email. Strictly off until the person opts in. */
+  autoSend: false,
+  autoSendDailyCap: 12,
+  autoSendGapMs: [4 * 60_000, 8 * 60_000] as const,
+  maxBouncesPerDay: 2,
+  mxCacheMs: 24 * 60 * 60_000,
 } as const;
 
 /** Public search-dork discovery. Keys stay in .env; the runner never logs them. */

@@ -18,7 +18,7 @@ import { XOutreachFile, type OutreachEntry, type PublicPerson } from "./xSchema.
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "./xDiscover.js";
 import { profileNameFromUrl } from "../outreach/findContacts.js";
 
-export type DorkPackName = "india_roles" | "global_remote";
+export type DorkPackName = "india_roles" | "global_remote" | "email_hiring";
 export type DorkResult = { url: string; title: string; snippet: string; pack: DorkPackName };
 type Fetcher = typeof fetch;
 
@@ -27,11 +27,22 @@ const ROLE_WORDS = '("Software Engineer" OR "Backend" OR "Full Stack" OR "SDE" O
 const INDIA_PLACES = '("India" OR "Bengaluru" OR "Bangalore" OR "Ahmedabad" OR "Mumbai" OR "Pune" OR "Hyderabad" OR "Gurugram" OR "Noida")';
 const SENIOR_CUT = '-senior -staff -principal -"3+ years" -"5+ years"';
 
+const EMAIL_PHRASES = '("send your resume" OR "share your resume" OR "share your cv" OR "email your resume" OR "drop your resume")';
+const EMAIL_STACK = '("backend" OR "full stack" OR "software engineer" OR "SDE" OR "Node" OR "React" OR "Python" OR "intern" OR "fresher")';
+
 /** Builds the exact Google dork for a pack, with the lookback date filled in. */
 export function packQuery(pack: DorkPackName, after: string): string {
+  if (pack === "email_hiring") {
+    return `${EMAIL_PHRASES} ("@") ${EMAIL_STACK} ${INDIA_PLACES} ${SENIOR_CUT} after:${after}`;
+  }
   return pack === "india_roles"
     ? `${ATS_SITES} ${ROLE_WORDS} ${INDIA_PLACES} ${SENIOR_CUT} after:${after}`
     : `${ATS_SITES} ${ROLE_WORDS} ("Remote") ("Worldwide" OR "Global" OR "APAC" OR "Anywhere" OR "India") ${SENIOR_CUT} -"US only" -"United States only" -"hybrid" -"on-site" after:${after}`;
+}
+
+/** Global remote variant of the direct-email pack. */
+export function emailHiringGlobalQuery(after: string): string {
+  return `${EMAIL_PHRASES} ("@") ${EMAIL_STACK} ("remote") ("Worldwide" OR "Global" OR "APAC" OR "India" OR "Anywhere") ${SENIOR_CUT} -"US only" -"United States only" -"hybrid" after:${after}`;
 }
 
 export function afterDate(now = new Date(), days = SEARCH.afterDays): string {
@@ -179,7 +190,7 @@ export async function searchQuery(query: string, opts: SearchOptions = {}, pack:
 /** Runs one pack through the chosen provider. Each call consumes exactly one daily credit. */
 export async function searchPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date } = {}): Promise<DorkResult[]> {
   const query = packQuery(pack, opts.after ?? afterDate(opts.now));
-  return searchQuery(query, { ...opts, ...(pack === "india_roles" ? { gl: "in" as const } : {}) }, pack);
+  return searchQuery(query, { ...opts, ...(pack === "india_roles" || pack === "email_hiring" ? { gl: "in" as const } : {}) }, pack);
 }
 
 function atsOf(url: string, pack: DorkPackName): { job: Job; ats: Ats; slug: string; region: string } | null {
@@ -299,9 +310,61 @@ export function ingestDorks(results: DorkResult[], opts: IngestOptions = {}): { 
   return added;
 }
 
+const GENERIC_LOCAL = /^(noreply|no-reply|donotreply|mailer-daemon|support|privacy|legal|billing|admin|team|hello|contact|info)\b/i;
+
+/** A recipient from a public "email your resume" post, never an alias or asset name. */
+export function extractHiringEmail(text: string): string | null {
+  const found = text.match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? [];
+  for (const raw of found) {
+    const email = raw.toLowerCase();
+    const local = email.split("@")[0] ?? "";
+    if (GENERIC_LOCAL.test(local) || /\.(png|jpe?g|svg|gif)$/i.test(email)) continue;
+    return email;
+  }
+  return null;
+}
+
+/** Routes direct-email hiring posts into Cold Outreach, deduped by recipient and canonical URL. */
+export function routeEmailHiring(
+  results: DorkResult[],
+  files: { outreach?: string; csv?: string } = {},
+  now = new Date(),
+): { queued: number; slugs: number; leads: number; people: number; outreachAdded: number; skipped: number } {
+  const at = now.toISOString();
+  let added = 0;
+  let skipped = 0;
+  mutateOutreach((list) => {
+    for (const result of results) {
+      const email = extractHiringEmail(`${result.title} ${result.snippet}`);
+      if (!email) { skipped++; continue; }
+      const url = canonicalUrl(result.url);
+      if (list.entries.some((e) => e.email === email || e.tweetUrl === url)) { skipped++; continue; }
+      const domain = email.split("@")[1];
+      if (!domain) { skipped++; continue; }
+      const company = domain.split(".")[0]?.replace(/[-_]/g, " ") || "Hiring team";
+      list.entries.push(XOutreachFile.parse({ version: 1, entries: [{
+        id: `email:${createHash("sha1").update(`${email}|${url}`).digest("hex").slice(0, 12)}`,
+        tweetUrl: url, founderHandle: company, company, domain, sourceKind: "email_hiring", email,
+        roleSummary: result.snippet.slice(0, 400), status: "new", discoveredAt: at, updatedAt: at,
+      }] }).entries[0]!);
+      added++;
+    }
+    return list.entries;
+  }, files.outreach);
+  saveOutreachCsv(loadOutreach(files.outreach).entries, files.csv);
+  return { queued: 0, slugs: 0, leads: added, people: 0, outreachAdded: added, skipped };
+}
+
 /** Search and route one pack in one call. */
-export async function runDorkPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date; ingest?: IngestOptions } = {}) {
+export async function runDorkPack(pack: DorkPackName, opts: {
+  provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date;
+  ingest?: IngestOptions; outreachFiles?: { outreach?: string; csv?: string };
+} = {}) {
   const results = await searchPack(pack, opts);
+  if (pack === "email_hiring") {
+    const routed = routeEmailHiring(results, opts.outreachFiles ?? {}, opts.now ?? new Date());
+    return { results, routed };
+  }
   return { results, routed: ingestDorks(results, opts.ingest ?? {}) };
 }
 
