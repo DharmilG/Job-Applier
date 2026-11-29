@@ -55,14 +55,16 @@ describe("stale geo purge", () => {
     writeFileSync(queue, JSON.stringify({ version: 1, generatedAt: "2026-11-20T00:00:00Z", entries: [
       baseEntry({ job: { ...baseEntry().job, id: "us", company: "OpenSesame", locations: ["Remote in USA"], source: "simplify+jobswithpay" }, matchBand: "partial" }),
       baseEntry({ job: { ...baseEntry().job, id: "in", locations: ["Bengaluru"] }, matchBand: "partial" }),
+      baseEntry({ job: { ...baseEntry().job, id: "us2", company: "OpenSesame Two", locations: ["Remote in USA"] }, fit: null, matchBand: "none", status: "needs_review" }),
     ] }));
     const purged = purgeStaleGeo(NOW(), { queue, rows });
-    expect(purged).toBe(1);
+    expect(purged).toBe(2);
     const saved = JSON.parse(readFileSync(queue, "utf8"));
     const us = saved.entries.find((e: QueueEntry) => e.job.company === "OpenSesame");
     const india = saved.entries.find((e: QueueEntry) => e.job.company === "Example");
     expect(us).toMatchObject({ status: "skipped", fit: null, matchBand: "none" });
     expect(us?.statusReason).toMatch(/geo recheck/);
+    expect(saved.entries.find((e: QueueEntry) => e.job.company === "OpenSesame Two")).toMatchObject({ status: "skipped", fit: null });
     expect(india?.status).toBe("queued");
   });
 

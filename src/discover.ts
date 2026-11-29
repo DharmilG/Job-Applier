@@ -250,7 +250,6 @@ export function purgeStaleGeo(now: Date, files: { queue?: string; rows?: string 
     const entries = mutateQueue((q) => {
       for (const e of q.entries) {
         if (e.status !== "queued" && e.status !== "needs_review") continue;
-        if (!e.fit && e.matchBand === "none") continue;
         const job = { ...e.job, description: e.job.description ?? undefined } as unknown as Job;
         const reason = postDescribeFilter(job, job.description ?? "");
         if (!reason) continue;
