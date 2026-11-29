@@ -30,7 +30,7 @@ type LocalOptions = SearchOptions & { pack: LocalPack; enrich?: boolean; outreac
 
 /** Runs one pack and adds verified public domains to Cold Outreach; no guessing from names. */
 export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPack; found: number; leads: number; queriesUsed: number }> {
-  const results = await searchQuery(localQuery(opts.pack), { ...opts, gl: "in" });
+  const results = await searchQuery(localQuery(opts.pack), { ...opts, gl: "in", lane: "local" });
   let leads = 0;
   const clock = () => opts.now ?? new Date();
   for (const result of results.slice(0, 12)) {
@@ -51,7 +51,7 @@ export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPac
         if (list.entries.some((e) => e.domain && normalizeDomain(e.domain) === domain)) return list.entries;
         const entry: OutreachEntry = XOutreachFile.parse({ version: 1, entries: [{
           id, tweetUrl: result.url, founderHandle: domain.split(".")[0] ?? domain, company: domain.split(".")[0] ?? domain,
-          domain, sourceKind: "manual_domain", contacts, ...(brief ? { researchBrief: brief } : {}),
+          domain, sourceKind: "local_company", contacts, ...(brief ? { researchBrief: brief } : {}),
           roleSummary: result.title.slice(0, 300), status: "new", discoveredAt: clock().toISOString(), updatedAt: clock().toISOString(),
         }] }).entries[0]!;
         list.entries.push(entry);

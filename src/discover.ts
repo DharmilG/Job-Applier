@@ -5,7 +5,8 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { DISCOVER, PATHS, CACHE, enableNaLists, jevLocal } from "./config.js";
+import { DISCOVER, PATHS, CACHE, enableNaLists, jevEndpoint, jevLocal } from "./config.js";
+import { decisionLogTail } from "./run/decisionServer.js";
 import { resolveShortLinks } from "./sources/shortLinks.js";
 import { JevClient } from "./jev/client.js";
 import { describe } from "./jobs/describe.js";
@@ -174,6 +175,17 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
 export const isTransientJevError = (message: string): boolean =>
   /network error|timeout|fetch failed|JEV 4(29|44)|JEV 5\d\d|circuit breaker/i.test(message);
 
+/** One cheap health probe before permanently tripping the breaker. */
+export async function decisionServerAlive(): Promise<boolean> {
+  try {
+    const health = `${new URL(jevEndpoint()).origin}/health`;
+    const res = await fetch(health, { signal: AbortSignal.timeout(2500) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** What a search decided about one posting. */
 export type Decided = { job: Job; fit: FitResult | null; reason: string | null; failed?: string; retry?: boolean; hand?: boolean };
 
@@ -225,6 +237,41 @@ export function mergeDecided(current: QueueEntry[], decided: Decided[], since?: 
     }
   }
   return sortEntries(entries);
+}
+
+/**
+ * Re-checks geography on previously decided, still-actionable rows. A stale partial or queued job
+ * that no longer passes the deterministic geo gate is cleared rather than left in the dashboard.
+ */
+export function purgeStaleGeo(now: Date, files: { queue?: string; rows?: string } = {}): number {
+  return withStore(() => {
+    let purged = 0;
+    const changed = new Set<string>();
+    const entries = mutateQueue((q) => {
+      for (const e of q.entries) {
+        if (e.status !== "queued" && e.status !== "needs_review") continue;
+        if (!e.fit && e.matchBand === "none") continue;
+        const job = { ...e.job, description: e.job.description ?? undefined } as unknown as Job;
+        const reason = postDescribeFilter(job, job.description ?? "");
+        if (!reason) continue;
+        e.fit = null;
+        e.matchBand = "none";
+        e.status = "skipped";
+        e.statusReason = `geo recheck: ${reason}`;
+        e.waitingFor = null;
+        e.updatedAt = now.toISOString();
+        changed.add(e.job.id);
+        purged++;
+      }
+      return q.entries;
+    }, files.queue);
+    if (purged) {
+      let rows = loadRows(files.rows);
+      for (const e of entries.filter((x) => changed.has(x.job.id))) rows = upsertEntry(rows, e);
+      saveRows(rows, files.rows);
+    }
+    return purged;
+  });
 }
 
 /**
@@ -330,7 +377,13 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
         failures++;
         if (failures >= 3) {
           tripped = true;
-          log(`[discover] JEV circuit breaker open after ${failures} consecutive failures`);
+          if (jevLocal() && !(await decisionServerAlive())) {
+            const tail = decisionLogTail();
+            log(`[discover] local decision server stopped during the batch; aborting cleanly. Completed ratings were saved.`);
+            if (tail) log(`[discover] decision-server.log tail:\n${tail}`);
+          } else {
+            log(`[discover] JEV circuit breaker open after ${failures} consecutive failures`);
+          }
         }
         throw err;
       }
@@ -367,6 +420,8 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
   if (belowBar) log(`[discover] nothing cleared the bar; queued the ${belowBar} closest`);
   const reasons = topReasons(decided);
   const queue = writeDecided(decided, now, began);
+  const geoPurged = purgeStaleGeo(now);
+  if (geoPurged) log(`[discover] ${geoPurged} stale geo-leaked rows purged from the existing queue`);
 
   const summary: DiscoverSummary = {
     collected,
@@ -383,7 +438,7 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
     topReasons: reasons,
   };
   recordDiscoverStat({
-    collected, preFiltered: all.length - kept.length, geoDropped,
+    collected, preFiltered: all.length - kept.length, geoDropped: geoDropped + geoPurged,
     rated: ratedCount, queued: summary.queued, jevCalls: jev.usage.calls,
   }, now);
   return { queue, summary };

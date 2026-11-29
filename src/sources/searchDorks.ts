@@ -64,7 +64,8 @@ export function tavilyParams(query: string): { query: string; include_domains: s
   return { query: clean, include_domains: [...new Set(domains)], ...(after ? { start_date: after } : {}) };
 }
 
-const Usage = z.object({ day: z.string(), count: z.number().int().nonnegative() });
+const Usage = z.object({ day: z.string(), count: z.number().int().nonnegative(), lanes: z.record(z.string(), z.number().int().nonnegative()).default({}) });
+export type SearchLane = keyof typeof SEARCH.lanes;
 const PackMeta = z.object({
   lastRunAt: z.string(), queued: z.number().int().nonnegative(), companiesAdded: z.number().int().nonnegative(),
   outreachAdded: z.number().int().nonnegative(), queriesUsed: z.number().int().nonnegative(),
@@ -98,7 +99,7 @@ export function recordPackRun(
 }
 
 /** One query costs one credit. The counter lives with the other git-ignored run records. */
-export function takeQuery(file = PATHS.searchUsage, now = new Date()): void {
+export function takeQuery(file = PATHS.searchUsage, now = new Date(), lane?: SearchLane): void {
   withStore(() => {
     const day = now.toISOString().slice(0, 10);
     let usage = Usage.parse({ day, count: 0 });
@@ -111,10 +112,19 @@ export function takeQuery(file = PATHS.searchUsage, now = new Date()): void {
       }
     }
     if (usage.count >= SEARCH.dailyCap) throw new Error(`search daily cap of ${SEARCH.dailyCap} queries reached`);
+    if (lane) {
+      const cap = SEARCH.lanes[lane];
+      const used = usage.lanes[lane] ?? 0;
+      if (used >= cap) throw new Error(`search lane ${lane} cap of ${cap} queries reached`);
+      usage.lanes[lane] = used + 1;
+    }
     usage.count += 1;
     writeAtomic(file, JSON.stringify(usage, null, 2));
   });
 }
+
+/** Lane for a dork pack. Funded and deep-email callers pass their lane explicitly. */
+export const packLane = (pack: DorkPackName): SearchLane => pack === "email_hiring" ? "deepEmail" : "dorks";
 
 const SerperReply = z.object({ organic: z.array(z.object({ link: z.string(), title: z.string().default(""), snippet: z.string().default("") })).default([]) });
 const TavilyReply = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().default(""), content: z.string().default("") })).default([]) });
@@ -126,7 +136,7 @@ async function json(fetcher: Fetcher, url: string, init: RequestInit): Promise<u
   return res.json();
 }
 
-export type SearchOptions = { provider?: SearchProvider; fetcher?: Fetcher; usageFile?: string; now?: Date; gl?: "in" | "us" };
+export type SearchOptions = { provider?: SearchProvider; fetcher?: Fetcher; usageFile?: string; now?: Date; gl?: "in" | "us"; lane?: SearchLane };
 
 /** Non-secret readiness of the configured provider, for the dashboard. */
 export function searchStatus(file = PATHS.searchUsage, now = new Date()): { provider: SearchProvider; configured: boolean; usedToday: number; dailyCap: number } {
@@ -149,7 +159,7 @@ export function searchStatus(file = PATHS.searchUsage, now = new Date()): { prov
 export async function searchQuery(query: string, opts: SearchOptions = {}, pack: DorkPackName = "india_roles"): Promise<DorkResult[]> {
   const provider = opts.provider ?? searchProvider();
   const fetcher = opts.fetcher ?? fetch;
-  takeQuery(opts.usageFile, opts.now);
+  takeQuery(opts.usageFile, opts.now, opts.lane ?? packLane(pack));
 
   let raw: DorkResult[] = [];
   if (provider === "serper") {
@@ -188,7 +198,7 @@ export async function searchQuery(query: string, opts: SearchOptions = {}, pack:
 }
 
 /** Runs one pack through the chosen provider. Each call consumes exactly one daily credit. */
-export async function searchPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date } = {}): Promise<DorkResult[]> {
+export async function searchPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date; lane?: SearchLane } = {}): Promise<DorkResult[]> {
   const query = packQuery(pack, opts.after ?? afterDate(opts.now));
   return searchQuery(query, { ...opts, ...(pack === "india_roles" || pack === "email_hiring" ? { gl: "in" as const } : {}) }, pack);
 }

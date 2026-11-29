@@ -43,6 +43,19 @@ export async function checkMx(domain: string, opts: { resolver?: MxResolver; now
 
 export type Verification = { ok: boolean; reason?: string; email?: string; domain?: string; mxStatus: "valid" | "invalid" | "unchecked" };
 
+const CONTACT_PRIORITY: Record<string, number> = { founder: 0, hiring: 1, hr: 2, engineering: 3, general: 4 };
+
+/** Top-level recipient first, then public contacts from founder → hiring → HR → engineering → general. */
+export function recipientCandidates(entry: OutreachEntry): string[] {
+  const ranked = [...entry.contacts].sort((a, b) => (CONTACT_PRIORITY[a.roleKind] ?? 5) - (CONTACT_PRIORITY[b.roleKind] ?? 5));
+  return [...new Set([entry.email ?? "", ...ranked.map((c) => c.email ?? "")].map((e) => e.trim().toLowerCase()).filter(Boolean))];
+}
+
+/** A copy of the entry with a specific recipient, for verification and delivery. */
+export function withRecipient(entry: OutreachEntry, email: string): OutreachEntry {
+  return { ...entry, email };
+}
+
 /** Syntax, alias, MX, never-twice and 14-day company cooldown in one pure check. */
 export async function verifyOutreachTarget(
   entry: OutreachEntry,

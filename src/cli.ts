@@ -44,6 +44,7 @@ import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sour
 import { findContacts } from "./outreach/findContacts.js";
 import { draftEmail } from "./outreach/draftEmail.js";
 import { runOutreach } from "./outreach/autoSend.js";
+import { cleanOutreach } from "./outreach/clean.js";
 import { XOutreachFile } from "./sources/xSchema.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
@@ -122,21 +123,6 @@ program
     recordPackRun(name, { queued: routed.queued, companiesAdded: routed.slugs, outreachAdded: routed.leads, queriesUsed: 1 });
     if (o.json) return console.log(JSON.stringify({ pack: name, found: results.length, ...routed }, null, 2));
     console.log(`${name}: ${results.length} results · ${routed.queued} queued · ${routed.slugs} new boards · ${routed.leads} outreach leads`);
-  });
-
-program
-  .command("outreach [action]")
-  .description("Verify, eval and draft/send outreach leads: npx jev outreach run [--dry] [--count N]")
-  .option("--dry", "prepare drafts without sending")
-  .option("--count <n>", "process at most n leads", int)
-  .option("--json", "print the summary as JSON")
-  .action(async (action: string | undefined, o: { dry?: boolean; count?: number; json?: boolean }) => {
-    if (action !== "run") throw new Error("usage: npx jev outreach run [--dry] [--count N]");
-    const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}) });
-    if (o.json) return console.log(JSON.stringify(summary, null, 2));
-    console.log(`${summary.mode}${summary.autoSendEnabled ? " (auto-send on)" : " (draft only)"}: ${summary.considered} considered, ${summary.drafted} drafted, ${summary.sent} sent, ${summary.held.length} held.`);
-    for (const h of summary.held) console.log(`  held ${h.id}: ${h.reason}`);
-    if (summary.paused) console.log(`PAUSED: ${summary.paused}`);
   });
 
 program
@@ -757,9 +743,30 @@ program
 
 program
   .command("outreach <action> [args...]")
-  .description("Public founder/HR discovery and cold email drafting. add <domains...> | draft <lead id> [--followup]")
+  .description("Outreach leads: run [--dry] [--count N] | add <domains...> | draft <lead id> [--followup] | clean | list")
   .option("--followup", "with draft: write a short follow-up instead of the first email")
-  .action(async (action: string, args: string[], o: { followup?: boolean }) => {
+  .option("--dry", "with run: prepare drafts without sending")
+  .option("--count <n>", "with run: process at most n leads", int)
+  .option("--json", "print the summary as JSON")
+  .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean }) => {
+    if (action === "run") {
+      const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}) });
+      if (o.json) return console.log(JSON.stringify(summary, null, 2));
+      console.log(`${summary.mode}${summary.autoSendEnabled ? " (auto-send on)" : " (draft only)"}: ${summary.considered} considered, ${summary.drafted} drafted, ${summary.sent} sent, ${summary.held.length} held.`);
+      for (const h of summary.held) console.log(`  held ${h.id}: ${h.reason}`);
+      if (summary.paused) console.log(`PAUSED: ${summary.paused}`);
+      return;
+    }
+    if (action === "clean") {
+      const s = cleanOutreach();
+      if (o.json) return console.log(JSON.stringify(s, null, 2));
+      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
+    }
+    if (action === "list") {
+      const leads = loadOutreach().entries;
+      if (o.json) return console.log(JSON.stringify(leads.map((e) => ({ id: e.id, company: e.company, sourceKind: e.sourceKind, status: e.status, contacts: e.contacts.length })), null, 2));
+      return console.log(`${leads.length} outreach leads.`);
+    }
     if (action === "add") {
       if (!args.length) return console.log("Give one domain or a list: npx jev outreach add sarvam.ai composio.dev");
       const scans = await findContacts(args.join(","));
@@ -795,7 +802,7 @@ program
       saveOutreachCsv(loadOutreach().entries);
       return console.log(`Subject: ${draft.subject}\n\n${draft.body}\n\nResume: ${draft.resumeVariant}. Save your edits in /report before sending.`);
     }
-    console.log("The actions are: add <domains...>, draft <lead id> [--followup]");
+    console.log("The actions are: run [--dry] [--count N], add <domains...>, draft <lead id> [--followup], clean, list");
   });
 
 program
@@ -1078,7 +1085,13 @@ program
     console.log("An answer is reused only while your profile, drafts and voice guide stay as they were when it was written.");
   });
 
-program.parseAsync(process.argv).catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+export { program };
+
+// Importable for offline smoke tests: only the real CLI entry point parses argv.
+const invokedDirectly = !!process.argv[1] && /(^|[\\/])cli\.ts$/.test(process.argv[1]);
+if (invokedDirectly) {
+  program.parseAsync(process.argv).catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

@@ -219,7 +219,7 @@ JEV_MODEL=ggml-org/Kev-4B-GGUF:Q4_K_M
 Start the llama.cpp server on this machine before a local run:
 
 ```powershell
-llama-server.exe -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 8192 -b 2048 -ub 2048 -fa on -ctk q8_0 -ctv q8_0 -ngl 99 --parallel 1
+llama-server.exe -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 6144 -b 1024 -ub 1024 -fa on -ctk q4_0 -ctv q4_0 -ngl 99 --parallel 1 --cache-ram 512
 ```
 
 Or let the tool launch it detached and wait for `/health`:
@@ -231,12 +231,11 @@ npx jev gpu start-decision
 llama.cpp serves TypeSafe's System One contract at `POST /v1/systemone`. The
 batch flags matter: a decision prompt is evaluated in one ubatch, and the
 default 512-token physical batch is too small for a long form. `-fa on` plus
-q8_0 KV cache keeps an 8k context inside 6 GB of VRAM on an RTX 3050. The
-launcher adds `--cache-ram 1024` so repeated questions in one request share a
-prefix, and `JEV_RATE_CONCURRENCY` defaults to 1 to match `--parallel 1`. If the
-GPU stays under 5.2 GB and 75 C, `-c 10240 --parallel 2 -ctk q4_0 -ctv q4_0`
-can enable cross-question prefix sharing inside `/v1/systemone`; benchmark
-before adopting it. In local mode the tool asks 8 fields per mapping call and shows at most 25 dropdown
+q4_0 KV cache at 6k context leaves over 1 GB of VRAM headroom on a 6 GB RTX 3050.
+The launcher adds `--cache-ram 512` so repeated questions in one request share a
+prefix, and `JEV_RATE_CONCURRENCY` defaults to 1 to match `--parallel 1`. The
+detached server's stdout and stderr go to `data/runs/decision-server.log`
+(truncated on each fresh launch), so a crash is always diagnosable. In local mode the tool asks 6 fields per mapping call and shows at most 25 dropdown
 options, both tunable in `src/config.ts` (`JEV_LOCAL`). Descriptions are capped
 at 5,500 characters, a call may take 60 seconds, and an oversized map-form
 chunk is bisected automatically. Ratings are checkpointed every 10 jobs, and

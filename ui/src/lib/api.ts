@@ -30,7 +30,7 @@ export type CandidateProfile = {
   links: Record<string, string | undefined>;
   education: Record<string, unknown>[];
   experience: Record<string, unknown>[];
-  projects: Record<string, unknown>[];
+  projects: { name: string; link?: string }[];
   skills: { languages: string[]; frameworks: string[]; tools: string[] };
   spokenLanguages: unknown[];
   workAuthorization: { statement: string; authorizedCountries: string[]; requiresSponsorshipElsewhere: boolean; citizenships: string[] };
@@ -38,6 +38,11 @@ export type CandidateProfile = {
   preferences: { preferredLocations: string[]; roleTypes?: string[]; remote: string; earliestStart?: string; availability?: string };
   resume: { path: string; filename: string };
   resumeVariants?: { go?: { path: string; filename: string; enabled: boolean } };
+  career?: {
+    currentlyEmployed?: boolean; currentCompany?: string; currentCtc?: string; expectedCtc?: string;
+    expectedCtcRange?: string; expectedStipend?: string; noticePeriod?: string; yearsOfExperience?: string;
+    fullTimeYearsOfExperience?: string; headline?: string;
+  };
   summary: string;
   facts: string[];
   answers: { question: string; answer: string }[];
@@ -97,6 +102,7 @@ export type Analytics = {
     recall: number; precision: number; layerLift: Record<string, number>;
     details: { domain: string; found: number; expected: number; missed: string[]; falsePositives: string[] }[];
   } | null;
+  gpu: { tempC: number | null; vramUsedMiB: number | null; vramTotalMiB: number | null; utilPct: number | null; sampledAt: string };
 };
 
 export type OutreachView = {

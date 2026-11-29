@@ -1,8 +1,9 @@
 /** Detached launch of the local Kev-4B server. Never holds an agent shell open. */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { JEV_LOCAL, childEnv } from "../config.js";
+import { JEV_LOCAL, PATHS, childEnv } from "../config.js";
 import { loadGpuState, rememberDecisionPid } from "../util/gpuSlot.js";
 
 const healthUrl = () => {
@@ -39,7 +40,11 @@ export async function startDecisionServer(opts: { waitMs?: number } = {}): Promi
     ...JEV_LOCAL.serverFlags,
     "--cache-ram", String(JEV_LOCAL.cacheRamMb),
   ];
-  const child = spawn(executable, args, { detached: true, stdio: "ignore", windowsHide: true, env: childEnv() });
+  // A fresh launch gets a fresh log: every crash is diagnosable instead of lost with stdio:ignore.
+  mkdirSync(path.dirname(PATHS.decisionServerLog), { recursive: true });
+  const logFd = openSync(PATHS.decisionServerLog, "w");
+  const child = spawn(executable, args, { detached: true, stdio: [ "ignore", logFd, logFd ], windowsHide: true, env: childEnv() });
+  closeSync(logFd);
   child.unref();
   if (!child.pid) throw new Error("llama-server did not start");
   rememberDecisionPid(child.pid);
@@ -49,4 +54,11 @@ export async function startDecisionServer(opts: { waitMs?: number } = {}): Promi
     await sleep(1500);
   }
   throw new Error(`llama-server started (PID ${child.pid}) but /health did not answer in time`);
+}
+
+/** Last lines of the detached server's log, for circuit-breaker diagnostics. Never contains secrets. */
+export function decisionLogTail(lines = 25, file = PATHS.decisionServerLog): string {
+  if (!existsSync(file)) return "";
+  try { return readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).slice(-Math.max(0, lines)).join("\n"); }
+  catch { return ""; }
 }

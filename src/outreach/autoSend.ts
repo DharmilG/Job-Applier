@@ -15,7 +15,7 @@ import { defaultStore, type SecretStore } from "../accounts/secrets.js";
 import { COMPOSE_TOKEN_EXPIRED, isComposeTokenError, gmailComposeClient, type ComposeClient } from "../mail/gmail.js";
 import { JevClient } from "../jev/client.js";
 import { withStore, writeAtomic } from "../util/store.js";
-import { verifyOutreachTarget, type MxResolver } from "./verify.js";
+import { recipientCandidates, verifyOutreachTarget, withRecipient, type MxResolver } from "./verify.js";
 import { evalOutreachDraft } from "./evalDraft.js";
 import { deliver } from "./delivery.js";
 import { draftEmail } from "./draftEmail.js";
@@ -149,7 +149,21 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     const verifyOpts: { resolver?: MxResolver; now?: Date; cacheFile?: string } = { now: now() };
     if (deps.resolver) verifyOpts.resolver = deps.resolver;
     if (files.mxCache) verifyOpts.cacheFile = files.mxCache;
-    const verification = await verifyOutreachTarget(entry, all, verifyOpts);
+    let verification = await verifyOutreachTarget(entry, all, verifyOpts);
+    // A lead found as a public contact on a page has no top-level email: try the best one before holding.
+    if (!verification.ok && verification.reason === "invalid_email") {
+      for (const candidate of recipientCandidates(entry).slice(1)) {
+        const attempted = await verifyOutreachTarget(withRecipient(entry, candidate), all, verifyOpts);
+        if (attempted.ok) { verification = attempted; break; }
+      }
+    }
+    if (verification.ok && verification.email && verification.email !== entry.email) {
+      mutateOutreach((list) => {
+        const e = list.entries.find((x) => x.id === entry.id);
+        if (e && !e.email) { e.email = verification.email; e.updatedAt = now().toISOString(); }
+        return list.entries;
+      }, files.outreach);
+    }
     if (verification.mxStatus === "valid" || verification.mxStatus === "invalid") {
       mutateOutreach((list) => {
         const e = list.entries.find((x) => x.id === entry.id);

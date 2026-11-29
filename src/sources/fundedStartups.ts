@@ -294,6 +294,7 @@ async function findArticleDomain(article: Article, opts: RadarOptions, sourceHos
   if (direct || !opts.resolveDomains) return direct;
   try {
     const results = await searchPack("india_roles", {
+      lane: "funded",
       ...(opts.fetcher ? { fetcher: opts.fetcher } : {}),
       ...(opts.files?.usage ? { usageFile: opts.files.usage } : {}),
       ...(opts.now ? { now: opts.now } : {}),

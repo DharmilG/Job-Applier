@@ -19,11 +19,49 @@ export function roleKindFor(email: string): z.infer<typeof PublicContact>["roleK
   return "general";
 }
 
+/** Domains used by docs, SDK samples and testimonials — never the hiring company. */
+export const NOISE_DOMAINS = new Set([
+  "example.com", "example.org", "example.net", "acme.com", "northwind.com", "quillbase.com",
+  "lumetric.io", "brightloop.ai", "sentry.io", "wixpress.com", "cloudflare.com", "schema.org",
+  "w3.org", "test.com", "domain.com", "yourcompany.com", "company.com", "email.com", "mail.com",
+]);
+export const FREEMAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "proton.me", "protonmail.com"]);
+
+/** Unescapes JS/JSON unicode escapes and HTML entities before any address is matched. */
+export function normalizeScraped(text: string): string {
+  return decodeEntities(text
+    .replace(/\\u00([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\u([0-9a-f]{4})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\x([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))));
+}
+
+/** Strips `u003e`, `__`, quotes and other scrape garbage from an address. */
+export function cleanEmailAddress(value: string): string {
+  const raw = (value ?? "").trim().toLowerCase().replace(/^mailto:/i, "").replace(/^["'\s]+|["'\s]+$/g, "").split(/[?\s<>"']/)[0] ?? "";
+  const at = raw.indexOf("@");
+  if (at < 1) return "";
+  const local = raw.slice(0, at).replace(/^(?:\\u[0-9a-f]{4}|\\x[0-9a-f]{2}|u003e|u003c|3e|20|&gt;|&lt;|>|"|'|_|\\\\)+/i, "").replace(/[>"']+$/, "");
+  const domain = raw.slice(at + 1).replace(/[),;.:]+$/, "");
+  return `${local}@${domain}`;
+}
+
 /** One validated, annotated contact. Junk aliases and asset names are refused. */
 export function contact(email: string, via: NonNullable<Via>, evidenceSource: string, sourceUrl: string, foundAt: string, confidence: number): PublicContact | null {
-  const clean = email.trim().toLowerCase().replace(/^mailto:/i, "").split("?")[0] ?? "";
+  const clean = cleanEmailAddress(email);
   if (!EMAIL.test(clean) || EXCLUDED.test(clean.split("@")[0] ?? "") || ASSET.test(clean)) return null;
+  if (NOISE_DOMAINS.has(clean.split("@")[1] ?? "")) return null;
   return PublicContact.parse({ email: clean, roleKind: roleKindFor(clean), sourceUrl, foundAt, discoveredVia: via, evidenceSource, confidence });
+}
+
+/** Company-website layers keep only addresses on the verified domain; hiring posts may use freemail. */
+export function filterContactsForDomain(contacts: PublicContact[], targetDomain: string, allowFreemail = false): PublicContact[] {
+  const domain = targetDomain.toLowerCase();
+  return contacts.filter((c) => {
+    const host = c.email.split("@")[1]?.toLowerCase() ?? "";
+    if (NOISE_DOMAINS.has(host)) return false;
+    if (allowFreemail && FREEMAIL.has(host)) return true;
+    return host === domain || host.endsWith(`.${domain}`);
+  });
 }
 
 /** Decodes numeric and named HTML entities plus percent escapes used in mailto links. */
@@ -100,7 +138,7 @@ export function extractJsonLdEmails(html: string, sourceUrl: string, foundAt: st
 export function decodeObfuscatedText(html: string, sourceUrl: string, foundAt: string): PublicContact[] {
   const out: PublicContact[] = [];
   const seen = new Set<string>();
-  const text = decodeEntities(html);
+  const text = normalizeScraped(html);
   const add = (email: string, evidence: string): void => {
     const c = contact(email, "obfuscated_text", evidence, sourceUrl, foundAt, 0.7);
     if (c && !seen.has(c.email)) { seen.add(c.email); out.push(c); }
@@ -109,7 +147,7 @@ export function decodeObfuscatedText(html: string, sourceUrl: string, foundAt: s
     add(`${m[1]}@${m[2]}.${m[3]}`, "text:[at]/[dot]");
   }
   for (const m of html.matchAll(/href=["']mailto(?:%3A|:)([^"']+)["']/gi)) {
-    for (const found of decodeEntities(m[1] ?? "").match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? []) add(found, "mailto:encoded");
+    for (const found of normalizeScraped(m[1] ?? "").match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? []) add(found, "mailto:encoded");
   }
   return out;
 }

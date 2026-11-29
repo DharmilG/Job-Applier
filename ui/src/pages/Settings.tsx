@@ -130,6 +130,9 @@ export default function SettingsPage() {
               <Field label="JEV p95" value={`${Math.round(analytics?.latency.p95 ?? 0)} ms`} tone="warn" />
               <Field label="Samples" value={String(analytics?.latency.samples ?? 0)} tone="slate" />
               <Field label="X human posts" value={`${analytics?.xPrecision.humans ?? 0}/${analytics?.xPrecision.total ?? 0}`} tone="good" />
+              <Field label="GPU temp" value={`${analytics?.gpu.tempC ?? 0} °C`} tone={(analytics?.gpu.tempC ?? 0) >= 73 ? "warn" : "good"} />
+              <Field label="VRAM used / total" value={`${analytics?.gpu.vramUsedMiB ?? 0} / ${analytics?.gpu.vramTotalMiB ?? 0} MiB`} tone={(analytics?.gpu.vramUsedMiB ?? 0) >= 5500 ? "warn" : "slate"} />
+              <div className="mt-1 flex items-center gap-1.5 text-[10px] text-muted"><StatusDot tone={(analytics?.gpu.tempC ?? 0) >= 73 ? "warn" : "slate"} /> sampled {analytics?.gpu.sampledAt ? new Date(analytics.gpu.sampledAt).toLocaleTimeString() : "—"}</div>
               <div className="mt-3 font-mono text-[10px] text-muted">npx jev eval --json</div>
             </CardContent></Card>
           </div>

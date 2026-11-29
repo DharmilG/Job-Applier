@@ -4,7 +4,7 @@ import { OUTREACH } from "../config.js";
 import { getText } from "../util/http.js";
 import { PublicContact, PublicPerson } from "../sources/xSchema.js";
 import { searchQuery } from "../sources/searchDorks.js";
-import { extractDeepEmails, extractSitemapUrls, isDecisionMaker, roleKindFor } from "./deepContacts.js";
+import { extractDeepEmails, extractSitemapUrls, filterContactsForDomain, isDecisionMaker, normalizeScraped, roleKindFor } from "./deepContacts.js";
 import { discoverGithubContacts, githubOrgFromHtml } from "./githubContacts.js";
 import { hunterEmails, snovEmails } from "./paidEmailApis.js";
 import { checkMx, type MxResolver } from "./verify.js";
@@ -43,7 +43,7 @@ function roleKind(email: string): z.infer<typeof PublicContact>["roleKind"] {
 /** A public email only. Asset names and mailbox aliases are never treated as contacts. */
 export function extractEmails(html: string, sourceUrl: string, foundAt: string): PublicContact[] {
   const found = new Set<string>();
-  for (const raw of html.match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? []) {
+  for (const raw of normalizeScraped(html).match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? []) {
     const email = raw.toLowerCase().replace(/^mailto:/, "");
     if (EXCLUDED.test(email.split("@")[0] ?? "") || ASSET.test(email)) continue;
     found.add(email);
@@ -200,6 +200,11 @@ export async function findContacts(input: string | string[], now = () => new Dat
       if (deps.snovKey) apiDeps.snovKey = deps.snovKey;
       add(await hunterEmails(domain, apiDeps));
       if (![...emails.values()].some(isDecisionMaker)) add(await snovEmails(domain, apiDeps));
+    }
+
+    // Company-site layers never promote off-domain or escaped junk to a lead contact.
+    for (const [key, c] of emails) {
+      if (!filterContactsForDomain([c], domain).length) emails.delete(key);
     }
 
     // MX is checked for every unique domain so no unverified address reaches outreach.

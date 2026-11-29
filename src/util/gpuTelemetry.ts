@@ -1,8 +1,8 @@
 /** Safe, read-only GPU telemetry for the local decision server. Never reads browser data. */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { JEV_LOCAL } from "../config.js";
+import { JEV_LOCAL, childEnv } from "../config.js";
 
 const run = promisify(execFile);
 
@@ -14,6 +14,27 @@ export async function gpuTemperatureC(): Promise<number | null> {
     return Number.isFinite(value) ? value : null;
   } catch {
     return null;
+  }
+}
+
+export type GpuSnapshot = {
+  tempC: number | null;
+  vramUsedMiB: number | null;
+  vramTotalMiB: number | null;
+  utilPct: number | null;
+  sampledAt: string;
+};
+
+/** One synchronous nvidia-smi sample for the dashboard. All values are read-only and non-secret. */
+export function gpuSnapshotSync(): GpuSnapshot {
+  const empty: GpuSnapshot = { tempC: null, vramUsedMiB: null, vramTotalMiB: null, utilPct: null, sampledAt: new Date().toISOString() };
+  try {
+    const out = execFileSync("nvidia-smi", ["--query-gpu=temperature.gpu,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 3000, windowsHide: true, env: childEnv() });
+    const parts = (String(out).split(/\r?\n/)[0] ?? "").split(",").map((s) => Number.parseInt(s.trim(), 10));
+    const num = (n: number | undefined) => (n !== undefined && Number.isFinite(n) ? n : null);
+    return { tempC: num(parts[0]), vramUsedMiB: num(parts[1]), vramTotalMiB: num(parts[2]), utilPct: num(parts[3]), sampledAt: empty.sampledAt };
+  } catch {
+    return empty;
   }
 }
 

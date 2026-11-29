@@ -67,6 +67,21 @@ export default function Profile() {
     { label: "Demographics", display: "Voluntary self-identification", target: { title: "Demographics", hint: "Only what you chose to provide.", section: "profile", path: "demographics", value: person.demographics, json: true } },
   ] : [];
 
+  const career = person?.career;
+  const careerRows: { label: string; display: string }[] = career ? [
+    { label: "Currently employed", display: career.currentlyEmployed ? "Yes" : "No" },
+    { label: "Current company", display: career.currentCompany ?? "N/A" },
+    { label: "Current CTC", display: career.currentCtc ?? "N/A" },
+    { label: "Expected CTC", display: career.expectedCtc ?? "—" },
+    { label: "Expected CTC range", display: career.expectedCtcRange ?? "—" },
+    { label: "Expected stipend", display: career.expectedStipend ?? "—" },
+    { label: "Notice period", display: career.noticePeriod ?? "—" },
+    { label: "Willing to relocate", display: "Yes" },
+    { label: "Experience (internship / full-time)", display: `${career.yearsOfExperience ?? "1"} / ${career.fullTimeYearsOfExperience ?? "0"}` },
+    { label: "Headline", display: career.headline ?? "—" },
+    { label: "Go-commerce project link", display: person.projects?.find((p) => p.name === "Go-Commerce")?.link ?? "—" },
+  ] : [];
+
   const go = person?.resumeVariants?.go;
   return (
     <div className="space-y-5">
@@ -81,6 +96,22 @@ export default function Profile() {
               <div className="w-36 shrink-0 text-muted">{row.label}</div>
               <div className="min-w-0 flex-1 break-words">{row.display || "—"}</div>
               <Button size="sm" variant="ghost" onClick={() => openEdit(row.target)}><Pencil className="size-3.5" /> Edit</Button>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between"><CardTitle>Career &amp; compensation</CardTitle><span className="text-[11px] text-muted">used by recurring form fields</span></CardHeader>
+        <CardContent className="divide-y divide-hairline px-0 py-0">
+          {careerRows.length === 0 && <div className="px-4 py-6 text-center text-xs text-muted">No career facts loaded yet.</div>}
+          {careerRows.map((row) => (
+            <div key={row.label} className="flex items-start gap-4 px-4 py-2 text-xs">
+              <div className="w-52 shrink-0 text-muted">{row.label}</div>
+              <div className="min-w-0 flex-1 break-words">{row.display || "—"}</div>
+              <Button size="sm" variant="ghost" onClick={() => openEdit(row.label === "Go-commerce project link"
+                ? { title: row.label, hint: "Project links, as a JSON array.", section: "profile", path: "projects", value: person?.projects ?? [], json: true }
+                : { title: row.label, hint: "Career facts, as a JSON object.", section: "profile", path: "career", value: career ?? {}, json: true })}><Pencil className="size-3.5" /> Edit</Button>
             </div>
           ))}
         </CardContent>

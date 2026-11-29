@@ -105,6 +105,7 @@ export function saveOutreachCsv(entries: OutreachEntry[], file = PATHS.outreachC
 /** Register a hiring account once, case-insensitively, and advance what was last seen. */
 export function registerAccount(tweet: CapturedTweet, now: string, file = PATHS.xWatchlist): void {
   const handle = tweet.authorHandle.trim().replace(/^@/, "");
+  if (isAggregator(handle)) return;
   mutateWatchlist((list) => {
     const found = list.accounts.find((a) => a.handle.toLowerCase() === handle.toLowerCase());
     if (!found) {
@@ -160,13 +161,18 @@ function stubJob(url: string, source: string): Job {
 }
 
 /** Accounts whose whole purpose is reposting jobs. They are never watched as hiring people. */
-const AGGREGATOR_HANDLES = new Set(["visajobsdaily", "rozgarjobsdotin", "jobswithpay", "remotejobs", "hiringdaily", "fresherjobs", "techjobs"]);
+export const AGGREGATOR_BLOCKLIST = new Set([
+  "visajobsdaily", "rozgarjobsdotin", "jobswithpay", "remotejobs", "hiringdaily", "fresherjobs", "techjobs",
+  "naukri", "naukricareers", "indeed", "monster", "shine", "timesjobs", "foundit", "apna", "cutshort",
+  "hirist", "instahyre", "remoteok", "weworkremotely", "dice", "angellistjobs", "linkedinjobs", "internshala",
+]);
+export const AGGREGATOR_PATTERN = /(daily|aggregator|bot|dotin|jobs$|_jobs|hirings|hiringdaily|careersdaily|jobalert|jobs4u|fresherworld)/i;
 export type XAuthorKind = "founder_or_hiring_manager" | "recruiter" | "job_aggregator_bot" | "irrelevant";
 
-/** Cheap deterministic check first; the model is only used for a claimed person. */
+/** Cheap deterministic blocklist first; the model is only used for a claimed person. */
 export function isAggregator(handle: string): boolean {
   const h = handle.replace(/^@/, "").toLowerCase();
-  return AGGREGATOR_HANDLES.has(h) || /(daily|aggregator|bot|dotin|jobs$|_jobs|hirings)/i.test(h);
+  return AGGREGATOR_BLOCKLIST.has(h) || AGGREGATOR_PATTERN.test(h);
 }
 
 export async function classifyXAuthor(tweet: CapturedTweet, jev?: JevClient): Promise<XAuthorKind> {

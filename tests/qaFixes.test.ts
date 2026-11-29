@@ -21,11 +21,11 @@ const job = (): Job => ({
 });
 
 describe("BUG-01 local context budget", () => {
-  it("uses 8192 context, 8 fields and a 5500 char description cap", () => {
-    expect(JEV_LOCAL.contextTokens).toBe(8192);
-    expect(JEV_LOCAL.fieldsPerCall).toBe(8);
+  it("uses 6144 context, 6 fields and a 5500 char description cap", () => {
+    expect(JEV_LOCAL.contextTokens).toBe(6144);
+    expect(JEV_LOCAL.fieldsPerCall).toBe(6);
     expect(JEV_LOCAL.maxDescriptionChars).toBe(5500);
-    expect(localTokenBudget()).toBeLessThan(8192);
+    expect(localTokenBudget()).toBeLessThan(6144);
   });
   it("estimates tokens for a chunk so an oversized payload can be bisected", () => {
     expect(estimateTokens({ a: "x".repeat(100) })).toBeGreaterThan(0);

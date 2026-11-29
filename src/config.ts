@@ -90,6 +90,8 @@ export const PATHS = {
   emailEvalSet: path.join(ROOT, "data", "email-eval-set.json"),
   emailEvalSetExample: path.join(ROOT, "data", "email-eval-set.example.json"),
   emailEvalRuns: path.join(ROOT, "data", "runs", "email-eval.jsonl"),
+  /** Detached decision-server stdout/stderr, truncated on every fresh launch. */
+  decisionServerLog: path.join(ROOT, "data", "runs", "decision-server.log"),
   outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
@@ -176,22 +178,21 @@ export const JEV = {
  * decision prompt in one ubatch; the map-form guard bisects chunks that would exceed this budget.
  */
 export const JEV_LOCAL = {
-  fieldsPerCall: 8,
+  fieldsPerCall: 6,
   maxOptionsForJev: 25,
-  contextTokens: 8192,
+  contextTokens: 6144,
   maxDescriptionChars: 5500,
   timeoutMs: 60_000,
   /** Suggested llama-server launch flags for the supported CUDA build. */
-  serverFlags: ["-c", "8192", "-b", "2048", "-ub", "2048", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-ngl", "99", "--parallel", "1"] as const,
+  serverFlags: ["-c", "6144", "-b", "1024", "-ub", "1024", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-ngl", "99", "--parallel", "1"] as const,
   /** Stop rating briefly when the GPU is this hot, resume once it has cooled this far. */
   thermalPauseC: 73,
   thermalResumeC: 69,
   /** RAM KV cache so repeated questions in one System One request share their prefix. */
-  cacheRamMb: 1024,
+  cacheRamMb: 512,
   /**
-   * Note: with VRAM headroom below 5.2 GB and GPU under 75 C, `-c 10240 --parallel 2`
-   * with `-ctk q4_0 -ctv q4_0` enables cross-question prefix sharing inside one request.
-   * Keep JEV_RATE_CONCURRENCY=1 until that configuration has been benchmarked.
+   * q4_0 KV cache at 6144 context leaves over 1 GB of VRAM headroom on a 6 GB RTX 3050.
+   * Keep JEV_RATE_CONCURRENCY=1 until a larger context has been benchmarked.
    */
   parallelHint: "-c 10240 --parallel 2 -ctk q4_0 -ctv q4_0",
 } as const;
@@ -689,6 +690,13 @@ export const SEARCH = {
   afterDays: envCount("SEARCH_AFTER_DAYS", 7, 1, 90),
   /** Meaningful enrichment queries per day for local-company and domain resolution work. */
   enrichmentCap: envCount("SEARCH_ENRICHMENT_CAP", 6, 1, 8),
+  /** Per-lane shares of dailyCap (defaults total 30). A lane may never consume another lane's share. */
+  lanes: {
+    dorks: envCount("SEARCH_LANE_DORKS", 12, 1, 500),
+    funded: envCount("SEARCH_LANE_FUNDED", 6, 1, 500),
+    local: envCount("SEARCH_LANE_LOCAL", 6, 1, 500),
+    deepEmail: envCount("SEARCH_LANE_DEEP_EMAIL", 6, 1, 500),
+  },
   serper: { url: "https://google.serper.dev/search", num: envCount("SEARCH_NUM", 10, 1, 100) },
   tavily: { url: "https://api.tavily.com/search", maxResults: envCount("SEARCH_NUM", 10, 1, 100) },
   searxng: { url: process.env.SEARXNG_URL?.trim() || "http://127.0.0.1:8888/search" },
