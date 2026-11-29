@@ -75,6 +75,8 @@ export function postDescribeFilter(job: Job, description: string): string | null
   const body = description || "";
   const text = `${places} ${body}`;
   if (offersIndia(job, body) && !/\b(?:not|outside|excluded from)\s+(?:in\s+)?india\b/i.test(body)) return null;
+  // An explicit location that limits remote work to another region wins over generic "global" prose.
+  if (REGION_ONLY.test(places) || US_REMOTE.test(places)) return "remote is limited to another region";
   if (/\bremote\b/i.test(text) && GLOBAL_REMOTE.test(text) && !REGION_ONLY.test(text)) return null;
   if (ONSITE_PHRASE.test(body) && NON_INDIA_OFFICE.test(`${places} ${body.slice(0, 2500)}`)) return "hybrid or on-site outside India";
   if (REGION_ONLY.test(text) || US_REMOTE.test(text)) return "remote is limited to another region";

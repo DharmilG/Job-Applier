@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { JEV_LOCAL } from "../src/config.js";
+import { postDescribeFilter } from "../src/jobs/hardFilters.js";
 import { decisionLogTail } from "../src/run/decisionServer.js";
 import { decisionServerAlive, purgeStaleGeo } from "../src/discover.js";
 import { cleanEmailAddress, filterContactsForDomain, NOISE_DOMAINS, contact } from "../src/outreach/deepContacts.js";
@@ -47,6 +48,12 @@ describe("server flags and crash log", () => {
 });
 
 describe("stale geo purge", () => {
+  it("rejects an explicit US-only location even when the description says global", () => {
+    const job = { ...baseEntry().job, locations: ["Remote in USA"] };
+    expect(postDescribeFilter(job as never, "a role with global impact and worldwide teams")).toBe("remote is limited to another region");
+    expect(postDescribeFilter(baseEntry().job as never, "global impact")).toBeNull();
+  });
+
   it("clears a US-only partial and keeps an India queued row", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "jev-geo-"));
     dirs.push(dir);
