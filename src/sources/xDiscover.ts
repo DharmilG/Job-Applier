@@ -2,7 +2,7 @@
  * Assisted X handoff. This module never opens a browser or a mailbox: the harness writes captured
  * tweets to data/imports/x-*.json, and this code validates, deduplicates and routes them.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "../config.js";
 import { withStore, writeAtomic } from "../util/store.js";
@@ -10,6 +10,7 @@ import { atsFromUrl, canonicalUrl, jobId } from "../jobs/normalize.js";
 import type { Job } from "../jobs/normalize.js";
 import { entryFor, loadQueue, mutateQueue } from "../jobs/queue.js";
 import { followShortLink } from "./shortLinks.js";
+import { choice } from "../jev/questions.js";
 import { noul } from "../jev/questions.js";
 import type { JevClient } from "../jev/client.js";
 import { CapturedTweet, XImportFile, XOutreachFile, XWatchlistFile, type OutreachEntry, type XImportFile as Imports } from "./xSchema.js";
@@ -158,6 +159,47 @@ function stubJob(url: string, source: string): Job {
   };
 }
 
+/** Accounts whose whole purpose is reposting jobs. They are never watched as hiring people. */
+const AGGREGATOR_HANDLES = new Set(["visajobsdaily", "rozgarjobsdotin", "jobswithpay", "remotejobs", "hiringdaily", "fresherjobs", "techjobs"]);
+export type XAuthorKind = "founder_or_hiring_manager" | "recruiter" | "job_aggregator_bot" | "irrelevant";
+
+/** Cheap deterministic check first; the model is only used for a claimed person. */
+export function isAggregator(handle: string): boolean {
+  const h = handle.replace(/^@/, "").toLowerCase();
+  return AGGREGATOR_HANDLES.has(h) || /(daily|aggregator|bot|dotin|jobs$|_jobs|hirings)/i.test(h);
+}
+
+export async function classifyXAuthor(tweet: CapturedTweet, jev?: JevClient): Promise<XAuthorKind> {
+  const handle = tweet.authorHandle.replace(/^@/, "");
+  if (isAggregator(handle)) return "job_aggregator_bot";
+  if (!jev) return /we are hiring|we're hiring|hiring a|looking for|founder|ceo|cto|recruiter|talent/i.test(tweet.text) ? "founder_or_hiring_manager" : "irrelevant";
+  try {
+    const answers = await jev.decide(
+      { post: { handle, text: tweet.text.slice(0, 1200) } },
+      { kind: choice("Who wrote this X post?", {
+        founder_or_hiring_manager: "A founder, CTO, engineering manager or hiring manager hiring for their own team",
+        recruiter: "A recruiter or talent partner sharing a role",
+        job_aggregator_bot: "An account that reposts job listings or aggregated hiring links",
+        irrelevant: "A personal, news or unrelated post",
+      }) },
+      "x-author",
+    );
+    const kind = answers.kind;
+    return kind?.type === "choice" ? kind.choice as XAuthorKind : "irrelevant";
+  } catch {
+    return "irrelevant";
+  }
+}
+
+function recordXEval(handle: string, kind: XAuthorKind, at: string): void {
+  try {
+    mkdirSync(path.dirname(PATHS.xEval), { recursive: true });
+    appendFileSync(PATHS.xEval, `${JSON.stringify({ at, handle, kind })}\n`);
+  } catch {
+    /* precision logging is best effort */
+  }
+}
+
 export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
   const at: string = (deps.now ?? (() => new Date()))().toISOString();
   const files = deps.files ?? xImportFiles();
@@ -179,7 +221,9 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
       if (seen.has(id)) { summary.skipped++; continue; }
       seen.add(id);
       summary.scanned++;
-      registerAccount(tweet, at, deps.watchlistFile);
+      const authorKind = await classifyXAuthor(tweet, deps.jev);
+      recordXEval(tweet.authorHandle, authorKind, at);
+      if (authorKind !== "job_aggregator_bot") registerAccount(tweet, at, deps.watchlistFile);
       const route = await routeTweet(tweet);
       if (route.kind === "ats" && route.url) {
         const ok = await enqueue(route.url);

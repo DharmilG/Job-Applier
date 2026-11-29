@@ -17,7 +17,7 @@ import { acquireRun, currentRun } from "./util/store.js";
 import { waitingWords } from "./run/assist.js";
 import { withStore } from "./util/store.js";
 import { checkJob } from "./browser/submit.js";
-import { ACCOUNTS, DAILY, GMAIL, INBOX, loadEnv, DISCOVER, PATHS, REPORT, RUN } from "./config.js";
+import { ACCOUNTS, DAILY, GMAIL, INBOX, loadEnv, DISCOVER, PATHS, REPORT, RUN, SEARCH } from "./config.js";
 import { accountGate } from "./accounts/capability.js";
 import { clearStop, dailyRun, formatDaily, localDay, requestStop, saveDaily, stopRequested, type Outcome } from "./run/daily.js";
 import { loadPolicy } from "./run/policy.js";
@@ -38,6 +38,7 @@ import { connect as connectGmail, connectCompose, disconnect as disconnectGmail,
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
 import { recordPackRun, runDorkPack } from "./sources/searchDorks.js";
+import { LOCAL_PACKS, runLocalPack, type LocalPack } from "./sources/localCompanies.js";
 import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
@@ -97,6 +98,18 @@ program
   });
 
 program
+  .command("local [pack]")
+  .description("Find quiet India/APAC engineering companies for Cold Outreach, within the daily enrichment budget")
+  .option("--json", "print per-pack counts as JSON")
+  .action(async (pack: string | undefined, o: { json?: boolean }) => {
+    const names: LocalPack[] = pack ? [pack as LocalPack] : LOCAL_PACKS.slice(0, SEARCH.enrichmentCap);
+    const out = [];
+    for (const name of names) out.push(await runLocalPack({ pack: name, now: new Date() }));
+    if (o.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(out.map((r) => `${r.pack}: ${r.found} results, ${r.leads} leads`).join("\n"));
+  });
+
+program
   .command("dorks [pack]")
   .description("Run a public search-dork pack: india_roles (default) or global_remote")
   .option("--json", "print the routed counts as JSON")
@@ -135,7 +148,7 @@ program
   .option("--no-rate", "deterministic pass with no decision model")
   .option("--json")
   .action(async (o: { file?: string; rate: boolean; json?: boolean }) => {
-    const summary = await discoverX({ files: o.file ? [o.file] : undefined, rate: o.rate });
+    const summary = await discoverX({ files: o.file ? [o.file] : undefined, rate: o.rate, jev: o.rate === false ? undefined : new JevClient() });
     if (o.json) return console.log(JSON.stringify(summary, null, 2));
     console.log(`${summary.scanned} tweet(s): ${summary.ats.length} ATS link(s) queued, ${summary.outreach.length} outreach entry(s), ${summary.skipped} skipped. ${summary.accounts} watched account(s).`);
   });

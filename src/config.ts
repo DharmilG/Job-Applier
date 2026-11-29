@@ -80,6 +80,8 @@ export const PATHS = {
   searchUsage: path.join(ROOT, "data", "runs", "search-usage.json"),
   /** Last-run counts for each dork/funded pack, also git-ignored. */
   discoverMeta: path.join(ROOT, "data", "runs", "discover-meta.json"),
+  /** X author classification precision, one line per classified post. */
+  xEval: path.join(ROOT, "data", "runs", "x-eval.jsonl"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
   chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),
@@ -670,6 +672,8 @@ export const SEARCH = {
   /** One credit per query at num=10 on Serper's free tier. */
   dailyCap: envCount("SEARCH_DAILY_CAP", 30, 1, 500),
   afterDays: envCount("SEARCH_AFTER_DAYS", 7, 1, 90),
+  /** Meaningful enrichment queries per day for local-company and domain resolution work. */
+  enrichmentCap: envCount("SEARCH_ENRICHMENT_CAP", 6, 1, 8),
   serper: { url: "https://google.serper.dev/search", num: envCount("SEARCH_NUM", 10, 1, 100) },
   tavily: { url: "https://api.tavily.com/search", maxResults: envCount("SEARCH_NUM", 10, 1, 100) },
   searxng: { url: process.env.SEARXNG_URL?.trim() || "http://127.0.0.1:8888/search" },

@@ -187,6 +187,12 @@ export default function ColdOutreach() {
                 {selected.contacts.map((c) => <div key={c.email} className="border-b border-hairline py-1 text-[11px]">{c.email} · {c.roleKind}</div>)}
                 <div className="section-label mb-1 mt-4">Referral profiles</div>
                 {selected.people.map((p) => <div key={p.profileUrl} className="flex flex-wrap items-center gap-2 border-b border-hairline py-1 text-[11px]"><span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted">{p.roleKind === "founder" ? "Founder" : p.roleKind === "hr" ? "Recruiter" : p.roleKind === "engineering" ? "Engineering Manager" : "Other"}</span><ExternalLink href={p.profileUrl}>{p.platform} ↗ · {p.name}</ExternalLink></div>)}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => void navigator.clipboard.writeText(`Hi ${selected.founderHandle || "there"}, I am a backend intern building production APIs and would love to hear about roles on your team.`).then(() => notify("DM draft copied", "ok"))}>Copy DM draft</Button>
+                  <Button size="sm" onClick={() => void navigator.clipboard.writeText(`Interesting role. I build TypeScript backends and would be glad to share my portfolio if useful.`).then(() => notify("Comment draft copied", "ok"))}>Copy comment draft</Button>
+                  <ExternalLink href={`https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(selected.company || selected.domain)}`} className="rounded-md border border-hairline px-3 py-1.5 text-xs">Find LinkedIn Profile</ExternalLink>
+                </div>
+                <p className="mt-1 text-[10px] text-muted">Draft and open only. Nothing is sent or posted automatically.</p>
               </Card>
               <Card className="p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div className="section-label">Email composer</div><span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px]">{selected.resumeVariant === "go" ? "resume-with-go.pdf" : "resume.pdf"}</span></div>
