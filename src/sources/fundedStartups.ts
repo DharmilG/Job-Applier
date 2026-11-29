@@ -132,8 +132,9 @@ export function companyOf(title: string, domain?: string): string {
   const beforeVerb = FUNDING_VERB.exec(clean)?.index ?? clean.length;
   const head = clean.slice(0, beforeVerb);
   const words = head.match(/[A-Z][A-Za-z0-9&.-]*/g) ?? [];
-  const kept = words.filter((w) => !COMPANY_STOP.test(w) && !/^(To|And| weekly)$/i.test(w)).slice(0, 3);
-  return kept.join(" ") || clean.slice(0, 40);
+  const kept = words.filter((w) => !COMPANY_STOP.test(w) && !/^(To|And|weekly)$/i.test(w));
+  if (/['’]s\b|\bexec\b|\bformer\b/i.test(head) && kept.length > 2) return kept.slice(-2).join(" ");
+  return kept.slice(0, 2).join(" ") || clean.slice(0, 40);
 }
 
 function details(article: Article): { amount?: string; investors: string[] } {
