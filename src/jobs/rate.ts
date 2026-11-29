@@ -9,6 +9,7 @@ import { choice, noul, score, scoreToUnit } from "../jev/questions.js";
 import type { Answer, ChoiceAnswer, Questions } from "../jev/types.js";
 import { monthName, sponsorshipLater, usStatus, type Profile } from "../profile/schema.js";
 import { locationTier, type LocationTier } from "./hardFilters.js";
+import { fastReject } from "./fastGate.js";
 import { ageDays, type Job } from "./normalize.js";
 import { hashOf, type KeyedCache } from "../util/cache.js";
 import { LEVEL_WORDS, levelRefusedByTitle, placeMultiplier, wantsOf, type Level, type Wants } from "./wants.js";
@@ -140,6 +141,10 @@ export function ratingKey(job: Job, profile: Profile): string {
 
 /** Rates a posting. With a cache, an unchanged posting gets the answers JEV gave before, and the score is worked out afresh for today. */
 export async function rateJob(jev: JevClient, job: Job, profile: Profile, now = new Date(), cache?: KeyedCache<Record<string, Answer>>): Promise<FitResult> {
+  const quick = fastReject(job, job.description ?? "");
+  if (quick) {
+    return { score: 0, decision: "skip", skipReason: quick, reasons: [quick], components: {}, locationTier: locationTier(job.locations), answers: {} };
+  }
   const key = cache ? ratingKey(job, profile) : "";
   let answers = cache?.get(key);
   if (!answers) {

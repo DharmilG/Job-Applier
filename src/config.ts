@@ -175,7 +175,21 @@ export const JEV_LOCAL = {
   /** Stop rating briefly when the GPU is this hot, resume once it has cooled this far. */
   thermalPauseC: 73,
   thermalResumeC: 69,
+  /** RAM KV cache so repeated questions in one System One request share their prefix. */
+  cacheRamMb: 1024,
+  /**
+   * Note: with VRAM headroom below 5.2 GB and GPU under 75 C, `-c 10240 --parallel 2`
+   * with `-ctk q4_0 -ctv q4_0` enables cross-question prefix sharing inside one request.
+   * Keep JEV_RATE_CONCURRENCY=1 until that configuration has been benchmarked.
+   */
+  parallelHint: "-c 10240 --parallel 2 -ctk q4_0 -ctv q4_0",
 } as const;
+
+/** US/Canada list sources are opt-in: they drown out India/APAC fresher roles by default. */
+export const enableNaLists = (env: NodeJS.ProcessEnv = process.env): boolean => {
+  const raw = (env.JEV_ENABLE_NA_LISTS ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+};
 
 /** A whole number from the environment, kept between lo and hi; the default when it is unset or not a number. */
 function envCount(name: string, fallback: number, lo = 1, hi = 8): number {
@@ -196,7 +210,7 @@ export const DISCOVER = {
   /** Concurrency for board and description fetches (JEV_FETCH_CONCURRENCY raises it on a machine with bandwidth to spare). */
   fetchConcurrency: envCount("JEV_FETCH_CONCURRENCY", 8, 1, 32),
   /** Concurrency for JEV rating calls (JEV_RATE_CONCURRENCY; mind the provider's rate limit). */
-  rateConcurrency: envCount("JEV_RATE_CONCURRENCY", 6, 1, 32),
+  rateConcurrency: envCount("JEV_RATE_CONCURRENCY", 1, 1, 32),
   /** Fetch timeout for job pages and ATS APIs. */
   fetchTimeoutMs: 15_000,
   /** How many jobs to surface in the queue per run. */

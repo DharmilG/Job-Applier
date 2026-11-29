@@ -231,8 +231,12 @@ npx jev gpu start-decision
 llama.cpp serves TypeSafe's System One contract at `POST /v1/systemone`. The
 batch flags matter: a decision prompt is evaluated in one ubatch, and the
 default 512-token physical batch is too small for a long form. `-fa on` plus
-q8_0 KV cache keeps an 8k context inside 6 GB of VRAM on an RTX 3050. In local
-mode the tool asks 8 fields per mapping call and shows at most 25 dropdown
+q8_0 KV cache keeps an 8k context inside 6 GB of VRAM on an RTX 3050. The
+launcher adds `--cache-ram 1024` so repeated questions in one request share a
+prefix, and `JEV_RATE_CONCURRENCY` defaults to 1 to match `--parallel 1`. If the
+GPU stays under 5.2 GB and 75 C, `-c 10240 --parallel 2 -ctk q4_0 -ctv q4_0`
+can enable cross-question prefix sharing inside `/v1/systemone`; benchmark
+before adopting it. In local mode the tool asks 8 fields per mapping call and shows at most 25 dropdown
 options, both tunable in `src/config.ts` (`JEV_LOCAL`). Descriptions are capped
 at 5,500 characters, a call may take 60 seconds, and an oversized map-form
 chunk is bisected automatically. Ratings are checkpointed every 10 jobs, and

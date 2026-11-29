@@ -37,6 +37,7 @@ export async function startDecisionServer(opts: { waitMs?: number } = {}): Promi
     "-hf", "ggml-org/Kev-4B-GGUF:Q4_K_M",
     "--port", "9931",
     ...JEV_LOCAL.serverFlags,
+    "--cache-ram", String(JEV_LOCAL.cacheRamMb),
   ];
   const child = spawn(executable, args, { detached: true, stdio: "ignore", windowsHide: true, env: childEnv() });
   child.unref();

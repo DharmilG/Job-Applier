@@ -5,12 +5,12 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { DISCOVER, PATHS, CACHE, jevLocal } from "./config.js";
+import { DISCOVER, PATHS, CACHE, enableNaLists, jevLocal } from "./config.js";
 import { resolveShortLinks } from "./sources/shortLinks.js";
 import { JevClient } from "./jev/client.js";
 import { describe } from "./jobs/describe.js";
 import { capabilityFor } from "./accounts/capability.js";
-import { postDescribeFilter, preFilter } from "./jobs/hardFilters.js";
+import { locationTier, postDescribeFilter, preFilter } from "./jobs/hardFilters.js";
 import { isWalled, learnedWalledHosts } from "./jobs/walled.js";
 import { dedupe, type Job } from "./jobs/normalize.js";
 import { entryFor, KEPT_ON_REDISCOVERY, loadQueue, mutateQueue, sortEntries, type QueueEntry, type QueueFile, type QueueStatus } from "./jobs/queue.js";
@@ -57,6 +57,8 @@ export type DiscoverOptions = {
   gradYear?: number;
   /** Consider postings up to this many days old, for one search. The default is DISCOVER.maxAgeDays. */
   maxAgeDays?: number;
+  /** Re-rate postings that already have a terminal rating. */
+  forceRerate?: boolean;
 };
 
 export type DiscoverSummary = {
@@ -115,21 +117,22 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   const log = opts.log ?? (() => {});
   const jobs: Job[] = [];
 
+  const na = enableNaLists();
   const [simplify, readmes, jobsWithPay, india, remote, yc] = await Promise.all([
-    fetchSimplify().catch((e) => {
+    na ? fetchSimplify().catch((e) => {
       log(`[sources] simplify failed: ${String(e)}`);
       return [] as Job[];
-    }),
+    }) : Promise.resolve([] as Job[]),
     fetchReadmeSources(),
-    fetchJobsWithPay().catch((e) => {
+    na ? fetchJobsWithPay().catch((e) => {
       log(`[sources] jobswithpay failed: ${String(e)}`);
       return [] as Job[];
-    }),
+    }) : Promise.resolve([] as Job[]),
     fetchIndiaLists(log),
     fetchRemoteApis(log),
     fetchYcJobs(undefined, log),
   ]);
-  log(`[sources] simplify ${simplify.length}, github lists ${readmes.length}, jobswithpay ${jobsWithPay.length}`);
+  log(`[sources] NA lists ${na ? "on" : "off"}; simplify ${simplify.length}, github lists ${readmes.length}, jobswithpay ${jobsWithPay.length}`);
   jobs.push(...simplify, ...readmes, ...jobsWithPay, ...india, ...remote, ...yc);
   // Before boards are worked out from the links: a short link hides which board a job is on.
   if (opts.boards !== false) await resolveShortLinks(jobs, { log });
@@ -147,7 +150,7 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   }
 
   if (opts.boards !== false) {
-    const boards = boardsFromJobs(jobs, [...SEED_BOARDS, ...targetBoards()]);
+    const boards = boardsFromJobs(jobs, [...(enableNaLists() ? SEED_BOARDS : []), ...targetBoards()]);
     log(`[sources] polling ${boards.length} company boards`);
     const results = await mapLimit(boards, DISCOVER.fetchConcurrency, (b: Board) =>
       b.ats === "greenhouse" ? fetchGreenhouseBoard(b.slug, b.company)
@@ -171,7 +174,7 @@ export const isTransientJevError = (message: string): boolean =>
   /network error|timeout|fetch failed|JEV 4(29|44)|JEV 5\d\d|circuit breaker/i.test(message);
 
 /** What a search decided about one posting. */
-export type Decided = { job: Job; fit: FitResult | null; reason: string | null; failed?: string; retry?: boolean };
+export type Decided = { job: Job; fit: FitResult | null; reason: string | null; failed?: string; retry?: boolean; hand?: boolean };
 
 /**
  * The queue after a search: every posting the search saw, with what a run or a person decided
@@ -193,9 +196,17 @@ export function mergeDecided(current: QueueEntry[], decided: Decided[], since?: 
     const e = entryFor(job as Job, d.fit, d.reason, before);
     const transientBefore = !!before?.statusReason?.startsWith("rating failed: JEV network error")
       || !!before?.statusReason?.startsWith("rating failed: JEV timeout");
-    if (d.retry || transientBefore) {
+    if (d.hand) {
+      e.status = "needs_review";
+      e.statusReason = d.reason;
+      e.fit = null;
+      e.matchBand = "none";
+    } else if (d.retry || transientBefore) {
       e.status = "needs_review";
       e.statusReason = "rating retry after transient JEV error";
+      // Never let a stale fit/matchBand survive a retry: it can hide a geo-wrong partial lead.
+      e.fit = null;
+      e.matchBand = "none";
     } else if (d.failed && !(before && KEPT_ON_REDISCOVERY.includes(before.status))) {
       // A non-transient rating failure marks a job nobody settled as failed; one a run or a person settled keeps its status.
       e.status = "failed";
@@ -257,22 +268,33 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
   const kept: Job[] = [];
   // An account board counts when the person has an account there or allowed one, even if today's limit of new accounts is used up.
   const withAccount = (url: string) => (capabilityFor(url)?.verdict ?? "no") !== "no";
+  const HAND_PORTAL = /keka|zoho|freshteam|darwinbox|smartrecruiters|workday|myworkdayjobs|icims|oracle|successfactors|recruit\./i;
   for (const job of all) {
     const reason = preFilter(job, now, (url) => isWalled(url, learned), us, opts.maxAgeDays, withAccount) ?? levelRefusedByTitle(job.title, wants);
-    if (reason) decided.push({ job, fit: null, reason });
+    if (reason && HAND_PORTAL.test(`${job.url} ${job.ats}`) && locationTier(job.locations) === "india" && isEarlyCareerTitle(job.title, profile.education[0]?.gradYear)) {
+      // Valid India fresher roles on portals the tool cannot drive belong on Apply by Hand.
+      decided.push({ job, fit: null, reason: `by hand: ${reason}`, hand: true });
+    } else if (reason) decided.push({ job, fit: null, reason });
     else kept.push(job);
   }
   log(`[discover] ${kept.length} pass the code filters, ${decided.length} do not`);
 
   // Jobs with a terminal status from an earlier run are not re-rated.
   const toRate = kept.filter((j) => {
+    if (opts.forceRerate) return true;
     const prev = prevById.get(j.id);
+    // Terminal, already-rated postings are skipped before any description fetch.
     if (prev && NOT_RERATED.includes(prev.status) && prev.fit) {
       decided.push({ job: j, fit: prev.fit as FitResult, reason: null });
       return false;
     }
     return true;
   });
+  const regionRank = (j: Job) => {
+    const tier = locationTier(j.locations);
+    return tier === "india" ? 0 : tier === "apac_remote" || tier === "remote" ? 1 : 2;
+  };
+  toRate.sort((a, b) => regionRank(a) - regionRank(b) || (b.postedAt ?? "").localeCompare(a.postedAt ?? ""));
   const limited = typeof opts.limit === "number" ? toRate.slice(0, opts.limit) : toRate;
   log(`[discover] fetching ${limited.length} descriptions`);
   const described = await mapLimit(limited, DISCOVER.fetchConcurrency, (j) => describe(j));

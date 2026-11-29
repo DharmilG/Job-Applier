@@ -1,22 +1,502 @@
 {
-  "version": 1,
-  "boards": [
-    { "ats": "greenhouse", "slug": "cloudsek", "company": "CloudSEK", "region": "India" },
-    { "ats": "greenhouse", "slug": "groww", "company": "Groww", "region": "India" },
-    { "ats": "greenhouse", "slug": "emergentlabsinc", "company": "Emergent", "region": "India" },
-    { "ats": "greenhouse", "slug": "razorpay", "company": "Razorpay", "region": "India" },
-    { "ats": "greenhouse", "slug": "meesho", "company": "Meesho", "region": "India" },
-    { "ats": "lever", "slug": "zeta", "company": "Zeta", "region": "India" },
-    { "ats": "lever", "slug": "paytm", "company": "Paytm", "region": "India" },
-    { "ats": "lever", "slug": "fampay", "company": "FamPay", "region": "India" },
-    { "ats": "ashby", "slug": "oaknorth", "company": "Oaknorth", "region": "India / Remote" },
-    { "ats": "ashby", "slug": "atlys", "company": "Atlys", "region": "India / Remote" },
-    { "ats": "ashby", "slug": "kantiv", "company": "Kantiv", "region": "Remote" },
-    { "ats": "ashby", "slug": "replit", "company": "Replit", "region": "APAC Remote" },
-    { "ats": "ashby", "slug": "deel", "company": "Deel", "region": "Worldwide" },
-    { "ats": "ashby", "slug": "linear", "company": "Linear", "region": "Worldwide" },
-    { "ats": "greenhouse", "slug": "cloudflare", "company": "Cloudflare", "region": "APAC Remote" },
-    { "ats": "greenhouse", "slug": "stripe", "company": "Stripe", "region": "APAC Remote" }
-  ],
-  "ycSlugs": ["cityfurnish", "frontpage", "clinikally", "example-startup"]
+    "version":  1,
+    "boards":  [
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "cloudsek",
+                       "company":  "CloudSEK",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "groww",
+                       "company":  "Groww",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "emergentlabsinc",
+                       "company":  "Emergent",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "razorpay",
+                       "company":  "Razorpay",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "meesho",
+                       "company":  "Meesho",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "swiggy",
+                       "company":  "Swiggy",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "freshworks",
+                       "company":  "Freshworks",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "postman",
+                       "company":  "Postman",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "browserstack",
+                       "company":  "BrowserStack",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "chargebee",
+                       "company":  "Chargebee",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "zeta",
+                       "company":  "Zeta",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "paytm",
+                       "company":  "Paytm",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "fampay",
+                       "company":  "FamPay",
+                       "region":  "India"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "oaknorth",
+                       "company":  "Oaknorth",
+                       "region":  "India / Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "atlys",
+                       "company":  "Atlys",
+                       "region":  "India / Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "kantiv",
+                       "company":  "Kantiv",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "zepto",
+                       "company":  "Zepto",
+                       "region":  "India / Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "stripe",
+                       "company":  "Stripe",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "databricks",
+                       "company":  "Databricks",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "figma",
+                       "company":  "Figma",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "notion",
+                       "company":  "Notion",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "cloudflare",
+                       "company":  "Cloudflare",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "coinbase",
+                       "company":  "Coinbase",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "lyft",
+                       "company":  "Lyft",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "roblox",
+                       "company":  "Roblox",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "samsara",
+                       "company":  "Samsara",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "anthropic",
+                       "company":  "Anthropic",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "hudsonrivertrading",
+                       "company":  "Hudson River Trading",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "affirm",
+                       "company":  "Affirm",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "faire",
+                       "company":  "Faire",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "duolingo",
+                       "company":  "Duolingo",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "shopify",
+                       "company":  "Shopify",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "hopper",
+                       "company":  "Hopper",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "clio",
+                       "company":  "Clio",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "benchsci",
+                       "company":  "BenchSci",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "ada",
+                       "company":  "Ada",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "pinterest",
+                       "company":  "Pinterest",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "reddit",
+                       "company":  "Reddit",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "dropbox",
+                       "company":  "Dropbox",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "asana",
+                       "company":  "Asana",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "twilio",
+                       "company":  "Twilio",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "datadog",
+                       "company":  "Datadog",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "mongodb",
+                       "company":  "MongoDB",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "elastic",
+                       "company":  "Elastic",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "gitlab",
+                       "company":  "GitLab",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "hashicorp",
+                       "company":  "HashiCorp",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "1password",
+                       "company":  "1Password",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "instacart",
+                       "company":  "Instacart",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "airbnb",
+                       "company":  "Airbnb",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "brex",
+                       "company":  "Brex",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "layerzerolabs",
+                       "company":  "LayerZero Labs",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "plaid",
+                       "company":  "Plaid",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "mistral",
+                       "company":  "Mistral AI",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "palantir",
+                       "company":  "Palantir",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "kraken",
+                       "company":  "Kraken",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "lever",
+                       "slug":  "zoox",
+                       "company":  "Zoox",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "cohere",
+                       "company":  "Cohere",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "zip",
+                       "company":  "Zip",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "elevenlabs",
+                       "company":  "ElevenLabs",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "replit",
+                       "company":  "Replit",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "ramp",
+                       "company":  "Ramp",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "linear",
+                       "company":  "Linear",
+                       "region":  "Worldwide"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "vercel",
+                       "company":  "Vercel",
+                       "region":  "Worldwide"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "supabase",
+                       "company":  "Supabase",
+                       "region":  "Worldwide"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "openai",
+                       "company":  "OpenAI",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "perplexity",
+                       "company":  "Perplexity",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "cursor",
+                       "company":  "Cursor",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "deel",
+                       "company":  "Deel",
+                       "region":  "Worldwide"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "mercury",
+                       "company":  "Mercury",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "float",
+                       "company":  "Float",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "shakudo",
+                       "company":  "Shakudo",
+                       "region":  "Worldwide"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "superhuman",
+                       "company":  "Superhuman",
+                       "region":  "APAC Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "hootsuite",
+                       "company":  "Hootsuite",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "later",
+                       "company":  "Later",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "7shifts",
+                       "company":  "7shifts",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "abcellera",
+                       "company":  "AbCellera",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "greenhouse",
+                       "slug":  "aspectbiosystems",
+                       "company":  "Aspect Biosystems",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "klue",
+                       "company":  "Klue",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "trulioo",
+                       "company":  "Trulioo",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "spare",
+                       "company":  "Spare",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "jobber",
+                       "company":  "Jobber",
+                       "region":  "Remote"
+                   },
+                   {
+                       "ats":  "ashby",
+                       "slug":  "lightspeedhq",
+                       "company":  "Lightspeed",
+                       "region":  "Remote"
+                   }
+               ],
+    "ycSlugs":  [
+                    "cityfurnish",
+                    "frontpage",
+                    "clinikally"
+                ]
 }
