@@ -113,7 +113,7 @@ export const SCREEN_QUESTIONS = {
 
 const FUNDED_STAGES = new Set(["pre_seed", "seed", "series_a", "series_b"]);
 const STOP_PREFIX = /^(exclusive|breaking|report|update|decoding|fintrackr|weekly funding report|news|snippets)\s*:\s*/i;
-const COMPANY_STOP = /^(the|a|an|how|why|what|india|startup|startups|exclusive|decoding|to|and|weekly|from|funding|report)$/i;
+const COMPANY_STOP = /^(the|a|an|how|why|what|india|startup|startups|exclusive|decoding|former|to|and|weekly|from|funding|report)$/i;
 const FUNDING_VERB = /\b(raises?|secures?|bags?|snags?|closes?|lands?|nets?|gets|picks up|raised)\b/i;
 const ROUNDUP = /^(weekly funding report|from .* to .*|funding galore|funding and acquisitions|startups? to watch|top \d+|this week in)/i;
 
@@ -133,7 +133,7 @@ export function companyOf(title: string, domain?: string): string {
   const head = clean.slice(0, beforeVerb);
   const words = head.match(/[A-Z][A-Za-z0-9&.-]*/g) ?? [];
   const kept = words.filter((w) => !COMPANY_STOP.test(w) && !/^(To|And|weekly)$/i.test(w));
-  if (/['’]s\b|\bexec\b|\bformer\b/i.test(head) && kept.length > 2) return kept.slice(-2).join(" ");
+  if (/['’]s\b|\bexec\b|\bformer\b/i.test(head) && kept.length > 1) return kept.slice(-1).join(" ");
   return kept.slice(0, 2).join(" ") || clean.slice(0, 40);
 }
 
