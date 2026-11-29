@@ -21,6 +21,7 @@ import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run
 import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
 import { buildByHand, buildCompanies, buildOutreach, buildQueue, buildReport, StatusChange, type OutreachSort } from "./data.js";
 import { isPreconditionError } from "./httpErrors.js";
+import { loadAnalytics, recordFeedback } from "../run/analytics.js";
 import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile, type PublicPerson } from "../sources/xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
@@ -226,6 +227,7 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
           });
         }
         if (url.pathname === "/api/jobs") return json(res, listJobs());
+        if (url.pathname === "/api/analytics") return json(res, loadAnalytics());
         if (url.pathname === "/api/profile") {
           return json(res, {
             profile: loadProfile(),
@@ -294,6 +296,12 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         const saved = saveAnswers(p.data.id, p.data.answers.map((a) => ({ ...a, remember: false })));
         console.log(`${saved.company} | ${saved.title} → answer queued (${live.failed[0] ?? "form not open"})`);
         return json(res, { ok: true, via: "queue" });
+      }
+      if (url.pathname === "/api/feedback") {
+        const p = z.object({ id: z.string().min(1).max(64), verdict: z.enum(["correct", "wrong_geo", "too_senior", "wrong_stack", "wrong_field"]) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        recordFeedback(p.data.id, p.data.verdict);
+        return json(res, { ok: true });
       }
       if (url.pathname === "/api/discover/dorks") {
         const p = z.object({ pack: z.enum(["india_roles", "global_remote"]).default("india_roles") }).safeParse(body);

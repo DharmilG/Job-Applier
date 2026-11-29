@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Clipboard, Cpu, HeartPulse, Mail, MonitorSmartphone, Radar, ShieldCheck, Twitter } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -8,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { StatusDot } from "@/components/Status";
 import { useDashboard } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
-import { api, errorText, type Automation, type Mode, type Pace } from "@/lib/api";
+import { api, errorText, type Analytics, type Automation, type Mode, type Pace } from "@/lib/api";
 
 function Field({ label, value, tone }: { label: string; value: string; tone?: "good" | "slate" | "warn" | "dark" }) {
   return <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs last:border-0"><span className="text-muted">{label}</span><span className="flex items-center gap-1.5 font-medium">{tone && <StatusDot tone={tone} />}{value}</span></div>;
@@ -18,11 +19,15 @@ export default function SettingsPage() {
   const { status, profile, refresh } = useDashboard();
   const { notify } = useToast();
   const [automation, setAutomation] = useState<Automation | null>(null);
+  const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const policy = profile?.policy ?? {};
   const writer = status?.writer ?? "unknown";
   const scheduleCommand = "npx jev schedule install --at 08:30";
 
-  useEffect(() => { void api.get<Automation>("/api/automation").then(setAutomation).catch(() => undefined); }, []);
+  useEffect(() => {
+    void api.get<Automation>("/api/automation").then(setAutomation).catch(() => undefined);
+    void api.get<Analytics>("/api/analytics").then(setAnalytics).catch(() => undefined);
+  }, []);
 
   const savePolicy = async (patch: Record<string, unknown>) => {
     try { await api.post("/api/policy", { ...policy, ...patch }); notify("Policy saved", "ok"); await refresh(); }
@@ -37,7 +42,9 @@ export default function SettingsPage() {
   return (
     <div className="space-y-5">
       <div><h1 className="page-title">Settings</h1><p className="mt-0.5 text-xs text-muted">Local engine, pacing and connections. No billing here.</p></div>
-
+      <Tabs defaultValue="controls">
+        <TabsList className="mb-4"><TabsTrigger value="controls">Controls</TabsTrigger><TabsTrigger value="analytics">Analytics &amp; Evals</TabsTrigger></TabsList>
+        <TabsContent value="controls" className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between"><CardTitle className="flex items-center gap-2"><Cpu className="size-4" /> Local engine &amp; GPU slot</CardTitle><span className="text-[10px] text-muted">this machine only</span></CardHeader>
@@ -106,6 +113,26 @@ export default function SettingsPage() {
           <div className="flex items-start gap-3 py-3"><ShieldCheck className="mt-0.5 size-4 text-muted" /><div className="flex-1"><div className="text-xs font-medium">Workday employer accounts</div><div className="text-[11px] text-muted">Only where you set one up. <code className="font-mono">npx jev accounts signin &lt;company&gt;</code></div></div><Check className="size-3.5 text-muted" /></div>
         </CardContent>
       </Card>
+        </TabsContent>
+        <TabsContent value="analytics">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Card><CardHeader><CardTitle>Discovery funnel</CardTitle></CardHeader><CardContent>
+              <Field label="Runs recorded" value={String(analytics?.runs.length ?? 0)} tone="slate" />
+              <Field label="Last collected" value={String(analytics?.runs.at(-1)?.collected ?? 0)} tone="slate" />
+              <Field label="Last geo-dropped" value={String(analytics?.runs.at(-1)?.geoDropped ?? 0)} tone="warn" />
+              <Field label="Last queued" value={String(analytics?.runs.at(-1)?.queued ?? 0)} tone="good" />
+              <Field label="Cache reuse" value={`${Math.round((analytics?.cacheHitRate ?? 0) * 100)}%`} tone="dark" />
+            </CardContent></Card>
+            <Card><CardHeader><CardTitle>Kev-4B &amp; X precision</CardTitle></CardHeader><CardContent>
+              <Field label="JEV p50" value={`${Math.round(analytics?.latency.p50 ?? 0)} ms`} tone="slate" />
+              <Field label="JEV p95" value={`${Math.round(analytics?.latency.p95 ?? 0)} ms`} tone="warn" />
+              <Field label="Samples" value={String(analytics?.latency.samples ?? 0)} tone="slate" />
+              <Field label="X human posts" value={`${analytics?.xPrecision.humans ?? 0}/${analytics?.xPrecision.total ?? 0}`} tone="good" />
+              <div className="mt-3 font-mono text-[10px] text-muted">npx jev eval --json</div>
+            </CardContent></Card>
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

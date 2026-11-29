@@ -7,6 +7,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusBadge } from "@/components/Status";
 import { useDashboard } from "@/lib/dashboard";
+import { FeedbackButtons } from "@/components/FeedbackButtons";
 import { useToast } from "@/components/Toasts";
 import { ExternalLink } from "@/components/Status";
 import { fit } from "@/lib/format";
@@ -85,6 +86,7 @@ export default function Applications() {
           <SheetHeader>
             <SheetTitle>{audit?.company ?? "Audit"}</SheetTitle>
             <SheetDescription>{audit?.title ?? "Verified fill snapshot and notes"}</SheetDescription>
+            <div className="mt-2"><FeedbackButtons id={openId} /></div>
           </SheetHeader>
           <div className="space-y-4 px-5 py-4 text-xs">
             {!audit && <p className="text-muted">No queue snapshot for this record. The CSV row above is the record kept on this machine.</p>}

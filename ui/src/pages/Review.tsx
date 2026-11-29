@@ -6,6 +6,7 @@ import { Label, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BadgeCheck, CircleHelp, FileCheck2 } from "lucide-react";
 import { useDashboard } from "@/lib/dashboard";
+import { FeedbackButtons } from "@/components/FeedbackButtons";
 import { useToast } from "@/components/Toasts";
 import { LiveSheet } from "@/components/LiveSheet";
 import { ResumeDialog } from "@/components/ResumeDialog";
@@ -189,6 +190,7 @@ function Inspector({ selected, policy }: { selected: QueueView | null; policy: P
         <Button size="sm" onClick={() => void act("/api/apply/fill", { ids: [selected.id], count: 1, mode }, "Filling now")}><RotateCw className="size-3.5" /> Re-fill</Button>
         <Button size="sm" onClick={() => void act("/api/status", { id: selected.id, status: "skipped", was: selected.status }, "Skipped")}><SkipForward className="size-3.5" /> Skip</Button>
         <Button size="sm" onClick={() => void act("/api/show", { id: selected.id }, "Form brought to front")}><ExternalIcon className="size-3.5" /> Open Form</Button>
+        <div className="ml-auto"><FeedbackButtons id={selected.id} /></div>
       </div>
     </Card>
   );

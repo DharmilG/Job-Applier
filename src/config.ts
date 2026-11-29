@@ -82,6 +82,9 @@ export const PATHS = {
   discoverMeta: path.join(ROOT, "data", "runs", "discover-meta.json"),
   /** X author classification precision, one line per classified post. */
   xEval: path.join(ROOT, "data", "runs", "x-eval.jsonl"),
+  /** Per-run filter funnel and inline feedback, both git-ignored. */
+  discoverStats: path.join(ROOT, "data", "runs", "discover-stats.jsonl"),
+  feedback: path.join(ROOT, "data", "runs", "feedback.jsonl"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
   chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),

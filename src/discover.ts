@@ -16,6 +16,7 @@ import { dedupe, type Job } from "./jobs/normalize.js";
 import { entryFor, KEPT_ON_REDISCOVERY, loadQueue, mutateQueue, sortEntries, type QueueEntry, type QueueFile, type QueueStatus } from "./jobs/queue.js";
 import { withStore } from "./util/store.js";
 import { waitForCoolGpu } from "./util/gpuTelemetry.js";
+import { recordDiscoverStat } from "./run/analytics.js";
 
 /** Jobs whose earlier rating still stands: a run or a person already settled them. */
 const NOT_RERATED: readonly QueueStatus[] = KEPT_ON_REDISCOVERY.filter((s) => s !== "needs_review" && s !== "in_progress");
@@ -381,5 +382,9 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
     belowBar,
     topReasons: reasons,
   };
+  recordDiscoverStat({
+    collected, preFiltered: all.length - kept.length, geoDropped,
+    rated: ratedCount, queued: summary.queued, jevCalls: jev.usage.calls,
+  }, now);
   return { queue, summary };
 }

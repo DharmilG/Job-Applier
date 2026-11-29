@@ -63,6 +63,7 @@ import { loadWriterInbox } from "./answers/writerInbox.js";
 import { applyImport, importExists, readImport } from "./answers/importAnswers.js";
 import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releaseDecision, releaseWriter, withGpu } from "./util/gpuSlot.js";
 import { startDecisionServer } from "./run/decisionServer.js";
+import { loadAnalytics } from "./run/analytics.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
 
@@ -375,6 +376,18 @@ program
     console.log(`
 Cost of this run
 ${formatCost(loadCost(new Date(Date.now() - 60 * 60 * 1000).toISOString()))}`);
+  });
+
+program
+  .command("eval")
+  .description("Read local run analytics and inline feedback against the labeled gold set")
+  .option("--json", "print the analytics as JSON")
+  .action(async (o: { json?: boolean }) => {
+    const a = loadAnalytics();
+    if (o.json) return console.log(JSON.stringify(a, null, 2));
+    const verdicts = a.feedback.reduce<Record<string, number>>((m, f) => { m[f.verdict] = (m[f.verdict] ?? 0) + 1; return m; }, {});
+    console.log(`Runs ${a.runs.length} · JEV p50 ${Math.round(a.latency.p50)}ms · p95 ${Math.round(a.latency.p95)}ms · samples ${a.latency.samples}`);
+    console.log(`X precision ${a.xPrecision.humans}/${a.xPrecision.total} · feedback ${JSON.stringify(verdicts)}`);
   });
 
 program

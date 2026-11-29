@@ -76,6 +76,14 @@ export type ReportData = {
 export type ByHandView = { id: string; company: string; role: string; link: string; reason: string; source: string; fit: string; status: string };
 
 export type FundingView = { stage: string; amount?: string; announcedAt?: string; investors: string[]; articleUrl: string; source: string };
+export type FeedbackVerdict = "correct" | "wrong_geo" | "too_senior" | "wrong_stack" | "wrong_field";
+export type Analytics = {
+  runs: { at: string; collected: number; preFiltered: number; geoDropped: number; rated: number; queued: number; jevCalls: number }[];
+  feedback: { id: string; verdict: FeedbackVerdict; at: string }[];
+  latency: { p50: number; p95: number; max: number; samples: number };
+  cacheHitRate: number;
+  xPrecision: { total: number; humans: number };
+};
 
 export type OutreachView = {
   id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
