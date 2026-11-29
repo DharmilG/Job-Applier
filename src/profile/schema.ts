@@ -144,6 +144,23 @@ export const ProfileSchema = z.object({
     /** "never" skips a form that requires one. "when_asked" writes a cover letter for this job whenever a form has a box for one, as if apply --cover. */
     coverLetter: z.enum(["never", "when_asked"]),
   }),
+  /** Employment and compensation facts that recurring application fields ask for. */
+  career: z.object({
+    currentlyEmployed: z.boolean().default(false),
+    currentCompany: z.string().default("N/A"),
+    currentCtc: z.string().default("0"),
+    expectedCtc: z.string().default("5 LPA"),
+    expectedCtcRange: z.string().default("4.5 LPA - 7 LPA"),
+    expectedStipend: z.string().default("30,000 INR/month"),
+    noticePeriod: z.string().default("Immediate"),
+    yearsOfExperience: z.string().default("1"),
+    fullTimeYearsOfExperience: z.string().default("0"),
+    headline: z.string().default("Backend engineering intern building production web services"),
+  }).default({
+    currentlyEmployed: false, currentCompany: "N/A", currentCtc: "0", expectedCtc: "5 LPA",
+    expectedCtcRange: "4.5 LPA - 7 LPA", expectedStipend: "30,000 INR/month", noticePeriod: "Immediate",
+    yearsOfExperience: "1", fullTimeYearsOfExperience: "0", headline: "Backend engineering intern building production web services",
+  }),
   resume: z.object({
     /** Absolute path on the machine that runs the browser. */
     path: z.string(),

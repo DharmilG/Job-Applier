@@ -60,9 +60,21 @@ export const PROFILE_KEYS = {
   disability_status: "Disability status",
   sexual_orientation: "Sexual orientation",
   transgender: "Transgender identity question",
-  current_company: "Current or most recent employer",
+  current_company: "Current or most recent employer (the candidate's, never the posting company)",
   current_title: "Current or most recent job title",
-  years_of_experience: "Total years of professional experience",
+  currently_employed: "Whether the candidate is currently employed",
+  current_ctc: "Current compensation or CTC, numeric",
+  current_ctc_text: "Current compensation or CTC as plain text",
+  expected_ctc: "Expected compensation or CTC as text",
+  expected_ctc_numeric: "Expected annual compensation in INR, numeric",
+  expected_ctc_range: "Expected compensation range as text",
+  expected_stipend: "Expected monthly stipend as text",
+  expected_stipend_numeric: "Expected monthly stipend in INR, numeric",
+  notice_period: "Notice period as text",
+  notice_period_days: "Notice period in days",
+  headline: "Short professional headline for an optional summary or headline box",
+  years_of_experience: "Total years of internship and project work experience",
+  full_time_years_of_experience: "Years of full-time professional experience",
   skills: "Technical skills or technologies, comma separated",
   spoken_languages: "Languages spoken",
   earliest_start_date: "Earliest or preferred date the candidate can start the job (not an education date)",
@@ -99,7 +111,6 @@ export function isSpecialKey(key: string): key is SpecialKey {
 export function valueFor(profile: Profile, key: ProfileKey): string | null {
   const edu = profile.education[0];
   if (!edu) throw new Error("profile.education must have at least one entry");
-  const job = profile.experience[0];
   const yes = (v: "yes" | "no" | "decline") => (v === "yes" ? "Yes" : v === "no" ? "No" : "I do not wish to answer");
   switch (key) {
     case "first_name": return profile.name.first;
@@ -153,9 +164,21 @@ export function valueFor(profile: Profile, key: ProfileKey): string | null {
     case "disability_status": return yes(profile.demographics.disability);
     case "sexual_orientation": return profile.demographics.sexualOrientation;
     case "transgender": return yes(profile.demographics.transgender);
-    case "current_company": return job?.company ?? null;
-    case "current_title": return job?.title ?? null;
-    case "years_of_experience": return String(yearsOfExperience(profile));
+    case "current_company": return profile.career.currentCompany;
+    case "current_title": return profile.career.currentlyEmployed ? profile.experience.find((e) => e.current)?.title ?? null : null;
+    case "currently_employed": return profile.career.currentlyEmployed ? "Yes" : "No";
+    case "current_ctc": return profile.career.currentCtc;
+    case "current_ctc_text": return profile.career.currentlyEmployed ? profile.career.currentCtc : "N/A";
+    case "expected_ctc": return profile.career.expectedCtc;
+    case "expected_ctc_numeric": return "500000";
+    case "expected_ctc_range": return profile.career.expectedCtcRange;
+    case "expected_stipend": return profile.career.expectedStipend;
+    case "expected_stipend_numeric": return "30000";
+    case "notice_period": return profile.career.noticePeriod;
+    case "notice_period_days": return "0";
+    case "headline": return profile.career.headline;
+    case "years_of_experience": return profile.career.yearsOfExperience;
+    case "full_time_years_of_experience": return profile.career.fullTimeYearsOfExperience;
     case "skills": return [...profile.skills.languages, ...profile.skills.frameworks, ...profile.skills.tools].join(", ");
     case "spoken_languages": return profile.spokenLanguages.map((l) => `${l.name} (${l.level})`).join(", ");
     case "earliest_start_date": return profile.preferences.earliestStart;

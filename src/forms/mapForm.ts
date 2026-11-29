@@ -26,6 +26,14 @@ import { loadQueue } from "../jobs/queue.js";
 
 const NONE = "__none__";
 
+/** Common labels are resolved in code so JEV confidence cannot hold basic identity fields. */
+const EXACT_LABEL_KEYS: Record<string, string> = {
+  "first name": "first_name", "last name": "last_name", "full name": "full_name",
+  address: "full_address", "current location": "current_location", "current company": "current_company",
+  "notice period": "notice_period", headline: "headline",
+};
+const exactKeyForLabel = (label: string): string | null => EXACT_LABEL_KEYS[label.trim().toLowerCase().replace(/\*+\s*$/, "").trim()] ?? null;
+
 /** Rough token estimate used only to keep local requests inside the model's context. */
 export const estimateTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3.5);
 export const localTokenBudget = (): number => Math.floor(JEV_LOCAL.contextTokens * 0.78);
@@ -448,7 +456,11 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
   for (let i = 0; i < askable.length; i += perCall) {
     const chunk = askable.slice(i, i + perCall);
     const answers = await ask(chunk);
-    for (const f of chunk) planned.push(planField(f, answers[f.id], profile, job));
+    for (const f of chunk) {
+      const exact = exactKeyForLabel(f.label);
+      if (exact) answers[f.id] = { type: "choice", choice: exact, probabilities: { [exact]: 1 }, confidence: 1 };
+      planned.push(planField(f, answers[f.id], profile, job));
+    }
   }
   const resumeChoice = chooseResume(job, profile);
   const fileBoxes = dump.fields.filter((f) => f.kind === "file");
