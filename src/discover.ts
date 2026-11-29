@@ -194,7 +194,7 @@ export function mergeDecided(current: QueueEntry[], decided: Decided[], since?: 
     const transientBefore = !!before?.statusReason?.startsWith("rating failed: JEV network error")
       || !!before?.statusReason?.startsWith("rating failed: JEV timeout");
     if (d.retry || transientBefore) {
-      e.status = "queued";
+      e.status = "needs_review";
       e.statusReason = "rating retry after transient JEV error";
     } else if (d.failed && !(before && KEPT_ON_REDISCOVERY.includes(before.status))) {
       // A non-transient rating failure marks a job nobody settled as failed; one a run or a person settled keeps its status.
@@ -205,6 +205,13 @@ export function mergeDecided(current: QueueEntry[], decided: Decided[], since?: 
   });
   const seen = new Set(entries.map((e) => e.job.id));
   for (const e of current) if (!seen.has(e.job.id) && (CARRIED_OVER.includes(e.status) || (!!since && e.updatedAt > since))) entries.push(e);
+  // Recover old entries poisoned by a transient outage, even when the posting is no longer on a list.
+  for (const e of entries) {
+    if ((e.status === "failed" || e.status === "skipped") && /^rating failed: JEV (network error|timeout)/.test(e.statusReason ?? "")) {
+      e.status = "needs_review";
+      e.statusReason = "rating retry after transient JEV error";
+    }
+  }
   return sortEntries(entries);
 }
 

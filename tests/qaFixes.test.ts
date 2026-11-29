@@ -46,7 +46,7 @@ describe("BUG-02 retryable ratings", () => {
     entry.status = "failed";
     entry.statusReason = "rating failed: JEV network error on rate:Acme: TypeError: fetch failed";
     const merged = mergeDecided([entry], [{ job: j, fit: null, reason: null, retry: true }]);
-    expect(merged[0]?.status).toBe("queued");
+    expect(merged[0]?.status).toBe("needs_review");
     expect(merged[0]?.statusReason).toMatch(/rating retry/);
   });
 });
