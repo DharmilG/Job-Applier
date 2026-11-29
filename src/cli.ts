@@ -37,7 +37,7 @@ import { askPassword } from "./accounts/ask.js";
 import { connect as connectGmail, connectCompose, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
-import { runDorkPack } from "./sources/searchDorks.js";
+import { recordPackRun, runDorkPack } from "./sources/searchDorks.js";
 import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
@@ -61,6 +61,7 @@ import { resolveOffline } from "./browser/formRunner.js";
 import { loadWriterInbox } from "./answers/writerInbox.js";
 import { applyImport, importExists, readImport } from "./answers/importAnswers.js";
 import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releaseDecision, releaseWriter, withGpu } from "./util/gpuSlot.js";
+import { startDecisionServer } from "./run/decisionServer.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
 
@@ -102,6 +103,7 @@ program
   .action(async (pack: string | undefined, o: { json?: boolean }) => {
     const name = pack === "global_remote" ? "global_remote" : "india_roles";
     const { results, routed } = await runDorkPack(name);
+    recordPackRun(name, { queued: routed.queued, companiesAdded: routed.slugs, outreachAdded: routed.leads, queriesUsed: 1 });
     if (o.json) return console.log(JSON.stringify({ pack: name, found: results.length, ...routed }, null, 2));
     console.log(`${name}: ${results.length} results · ${routed.queued} queued · ${routed.slugs} new boards · ${routed.leads} outreach leads`);
   });
@@ -121,6 +123,7 @@ program
       enrich: o.enrich, rate: o.rate,
       ...(o.resolveDomains ? { resolveDomains: true } : {}),
     });
+    recordPackRun("funded", { companiesAdded: summary.boards, outreachAdded: summary.leads });
     if (o.json) return console.log(JSON.stringify(summary, null, 2));
     console.log(`Funding radar: ${summary.articles} articles, ${summary.kept} kept by Kev-4B, ${summary.leads} leads, ${summary.boards} boards registered.`);
   });
@@ -521,8 +524,12 @@ program
 
 program
   .command("gpu <action> [pid]")
-  .description("Track the local decision server's PID and inspect the single-GPU handover. track <pid> | status | release")
+  .description("Track the local decision server's PID and inspect the single-GPU handover. start-decision | track <pid> | status | release")
   .action(async (action: string, pid?: string) => {
+    if (action === "start-decision") {
+      const started = await startDecisionServer();
+      return console.log(started.alreadyRunning ? `Decision server already healthy (tracked PID ${started.pid}).` : `Decision server started detached (PID ${started.pid}) and /health is OK.`);
+    }
     if (action === "track") {
       const n = Number.parseInt(pid ?? "", 10);
       if (!Number.isFinite(n) || n <= 0) return console.log("Give the PID of the running llama-server: npx jev gpu track 1234");
@@ -545,7 +552,7 @@ program
       await closeRunnerChrome();
       return console.log("Unloaded the local writer and decision server and closed the runner's Chrome.");
     }
-    console.log("The actions are: gpu track <pid>, gpu status, gpu release");
+    console.log("The actions are: gpu start-decision, gpu track <pid>, gpu status, gpu release");
   });
 
 // ------------------------------------------------------ forms left for you

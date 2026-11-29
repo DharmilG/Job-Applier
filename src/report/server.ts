@@ -20,13 +20,14 @@ import { loadPolicy, Policy } from "../run/policy.js";
 import { installSchedule, nextRun, removeSchedule, scheduleStatus } from "../run/schedule.js";
 import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js";
 import { buildByHand, buildCompanies, buildOutreach, buildQueue, buildReport, StatusChange, type OutreachSort } from "./data.js";
+import { isPreconditionError } from "./httpErrors.js";
 import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile, type PublicPerson } from "../sources/xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
 import { checkDraft, draftEmail } from "../outreach/draftEmail.js";
 import { deliver } from "../outreach/delivery.js";
-import { findPeopleFor, runDorkPack, searchStatus } from "../sources/searchDorks.js";
+import { findPeopleFor, loadDiscoverMeta, recordPackRun, runDorkPack, searchStatus } from "../sources/searchDorks.js";
 import { runFundedRadar } from "../sources/fundedStartups.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
@@ -221,6 +222,7 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
             // No key value is ever returned: only whether one is configured and how much is used.
             search: searchStatus(),
             funded: { includeBootstrapped: FUNDED.includeBootstrapped, feeds: [...FUNDED.feeds.map((f) => f.name), "entrackr"] },
+            discoverMeta: loadDiscoverMeta(),
           });
         }
         if (url.pathname === "/api/jobs") return json(res, listJobs());
@@ -302,7 +304,8 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
             queued: routed.queued, companiesAdded: routed.slugs, outreachAdded: routed.leads,
             peopleAdded: routed.people, skipped: 0, queriesUsed: 1,
           };
-          emit({ type: "job", jobId: job.id, state: "dorks complete", counts, at: new Date().toISOString() });
+          recordPackRun(p.data.pack, counts);
+          emit({ type: "job", jobId: job.id, state: "dorks complete", counts, pack: p.data.pack, at: new Date().toISOString() });
           return { found: results.length, ...routed, ...counts };
         });
         return json(res, { ok: true, jobId: job.id });
@@ -324,7 +327,8 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
             queued: 0, companiesAdded: summary.boards, outreachAdded: summary.leads,
             peopleAdded: 0, skipped: summary.screened - summary.kept, queriesUsed: 0,
           };
-          emit({ type: "job", jobId: job.id, state: "funded complete", counts, at: new Date().toISOString() });
+          recordPackRun("funded", counts);
+          emit({ type: "job", jobId: job.id, state: "funded complete", counts, pack: "funded", at: new Date().toISOString() });
           return { ...summary, ...counts };
         });
         return json(res, { ok: true, jobId: job.id });
@@ -635,7 +639,11 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
       }
       send(res, 404, "text/plain", "not found");
     } catch (err) {
-      json(res, { error: err instanceof Error ? err.message : String(err) }, err instanceof Busy || err instanceof Stale ? 409 : 500);
+      const message = err instanceof Error ? err.message : String(err);
+      // Expected configuration/precondition failures are client errors, not server crashes.
+      const precondition = isPreconditionError(message);
+      const status = err instanceof Busy || err instanceof Stale ? 409 : precondition ? 422 : 500;
+      json(res, { error: message, ...(precondition ? { code: "precondition_failed" } : {}) }, status);
     }
   });
   return new Promise((resolve, reject) => {

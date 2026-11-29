@@ -42,7 +42,7 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
   const [ranAt, setRanAt] = useState<Record<string, string>>({});
   useJobEvents((event) => {
     if (!event.counts) return;
-    const key = event.state.includes("dorks") ? "dorks" : event.state.includes("funded") ? "funded" : "";
+    const key = event.pack ?? (event.state.includes("dorks") ? "dorks" : event.state.includes("funded") ? "funded" : "");
     if (!key) return;
     setRouted((old) => ({ ...old, [key]: event.counts ?? {} }));
     setRanAt((old) => ({ ...old, [key]: new Date().toISOString() }));
@@ -58,7 +58,8 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
     try { await api.post("/api/outreach/funded", {}); notify("Funded startups scan started", "ok"); await refresh(); }
     catch (e) { notify(errorText(e), "warn"); }
   };
-  const counts = (key: string) => routed[key];
+  const counts = (key: string) => routed[key] ?? status?.discoverMeta?.[key];
+  const lastAt = (key: string) => ranAt[key] ?? status?.discoverMeta?.[key]?.lastRunAt;
   const summary = (key: string) => {
     const c = counts(key);
     if (!c) return "not run yet";
@@ -105,11 +106,11 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
           {search && !search.configured && <p className="mb-3 rounded border border-hairline bg-surface px-2 py-1.5 text-[11px] text-muted">No search key in .env yet. Add SERPER_API_KEY (or set SEARCH_PROVIDER) to enable scans.</p>}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
-              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">India Roles Pack</div><div className="font-mono text-[10px] tabular text-muted">{summary("dorks")}{ranAt.dorks ? ` · ${date(ranAt.dorks)}` : ""}</div></div>
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">India Roles Pack</div><div className="font-mono text-[10px] tabular text-muted">{summary("india_roles")}{lastAt("india_roles") ? ` · ${date(lastAt("india_roles"))}` : ""}</div></div>
               <Button size="sm" onClick={() => void runPack("india_roles")}><Search className="size-3.5" /> Scan</Button>
             </div>
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
-              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Global / APAC Remote Pack</div><div className="font-mono text-[10px] tabular text-muted">strict non-US-locked remote · {summary("dorks")}</div></div>
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Global / APAC Remote Pack</div><div className="font-mono text-[10px] tabular text-muted">strict non-US-locked remote · {summary("global_remote")}{lastAt("global_remote") ? ` · ${date(lastAt("global_remote"))}` : ""}</div></div>
               <Button size="sm" onClick={() => void runPack("global_remote")}><Globe2 className="size-3.5" /> Scan</Button>
             </div>
           </div>
@@ -126,7 +127,7 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
               <div className="text-[12px] font-medium">Funding headlines</div>
               <div className="font-mono text-[10px] tabular text-muted">
                 {counts("funded") ? `+${counts("funded")?.outreachAdded ?? 0} leads · +${counts("funded")?.companiesAdded ?? 0} ATS boards seeded` : "not run yet"}
-                {ranAt.funded ? ` · ${date(ranAt.funded)}` : ""}
+                {lastAt("funded") ? ` · ${date(lastAt("funded"))}` : ""}
               </div>
             </div>
             <Button size="sm" variant="default" onClick={() => void runFunded()}><Radar className="size-3.5" /> Scan Funded Startups</Button>

@@ -7,3 +7,10 @@ export const fit = (value: string | number | null | undefined) => {
   return Number.isFinite(n) && n > 0 ? n.toFixed(2) : "—";
 };
 export const title = (value: string) => value.replace(/[_-]/g, " ").replace(/^./, (c) => c.toUpperCase());
+/** Country codes may already include '+'; never prepend a second one. */
+export const phone = (countryCode?: string, national?: string) => {
+  const code = (countryCode ?? "").trim();
+  const rest = (national ?? "").trim();
+  if (!code && !rest) return "—";
+  return `${code && !code.startsWith("+") ? `+${code}` : code}${code && rest ? " " : ""}${rest}`.trim();
+};

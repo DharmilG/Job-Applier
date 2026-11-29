@@ -5,7 +5,7 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { DISCOVER, PATHS, CACHE } from "./config.js";
+import { DISCOVER, PATHS, CACHE, jevLocal } from "./config.js";
 import { resolveShortLinks } from "./sources/shortLinks.js";
 import { JevClient } from "./jev/client.js";
 import { describe } from "./jobs/describe.js";
@@ -15,6 +15,7 @@ import { isWalled, learnedWalledHosts } from "./jobs/walled.js";
 import { dedupe, type Job } from "./jobs/normalize.js";
 import { entryFor, KEPT_ON_REDISCOVERY, loadQueue, mutateQueue, sortEntries, type QueueEntry, type QueueFile, type QueueStatus } from "./jobs/queue.js";
 import { withStore } from "./util/store.js";
+import { waitForCoolGpu } from "./util/gpuTelemetry.js";
 
 /** Jobs whose earlier rating still stands: a run or a person already settled them. */
 const NOT_RERATED: readonly QueueStatus[] = KEPT_ON_REDISCOVERY.filter((s) => s !== "needs_review" && s !== "in_progress");
@@ -165,8 +166,12 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   return dedupe(jobs);
 }
 
+/** A transient upstream failure must leave the job retryable rather than terminally skipped. */
+export const isTransientJevError = (message: string): boolean =>
+  /network error|timeout|fetch failed|JEV 4(29|44)|JEV 5\d\d|circuit breaker/i.test(message);
+
 /** What a search decided about one posting. */
-export type Decided = { job: Job; fit: FitResult | null; reason: string | null; failed?: string };
+export type Decided = { job: Job; fit: FitResult | null; reason: string | null; failed?: string; retry?: boolean };
 
 /**
  * The queue after a search: every posting the search saw, with what a run or a person decided
@@ -186,8 +191,13 @@ export function mergeDecided(current: QueueEntry[], decided: Decided[], since?: 
     // A job that was not read again this time keeps the posting text it had: the writer needs it on a retry.
     const job = !d.job.description && before?.job.description ? { ...d.job, description: before.job.description, ...(before.job.descriptionSource ? { descriptionSource: before.job.descriptionSource } : {}) } : d.job;
     const e = entryFor(job as Job, d.fit, d.reason, before);
-    // A rating that failed marks a job nobody settled as failed; one a run or a person settled keeps its status.
-    if (d.failed && !(before && KEPT_ON_REDISCOVERY.includes(before.status))) {
+    const transientBefore = !!before?.statusReason?.startsWith("rating failed: JEV network error")
+      || !!before?.statusReason?.startsWith("rating failed: JEV timeout");
+    if (d.retry || transientBefore) {
+      e.status = "queued";
+      e.statusReason = "rating retry after transient JEV error";
+    } else if (d.failed && !(before && KEPT_ON_REDISCOVERY.includes(before.status))) {
+      // A non-transient rating failure marks a job nobody settled as failed; one a run or a person settled keeps its status.
       e.status = "failed";
       e.statusReason = d.failed;
     }
@@ -272,23 +282,54 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
   if (geoDropped) log(`[discover] ${geoDropped} dropped by the post-describe geo filter`);
 
   log(`[discover] rating ${ready.length} with JEV`);
-  let done = 0;
   const ratings = CACHE.ratings ? new KeyedCache<Record<string, Answer>>(PATHS.ratings) : undefined;
-  const rated = await mapLimit(ready, DISCOVER.rateConcurrency, async (j) => {
-    const fit = await rateJob(jev, j, profile, now, ratings);
-    done++;
-    if (done % 25 === 0) log(`[discover] rated ${done}/${ready.length} (spend $${jev.usage.costUsd.toFixed(4)})`);
-    return fit;
-  });
-  ratings?.save();
+  const transient = isTransientJevError;
+  let failures = 0;
+  let tripped = false;
+  let freshRated = 0;
+  const checkpoint = () => writeDecided(decided, now, began);
+  if (jevLocal()) await waitForCoolGpu();
+  let rated: Array<{ ok: true; value: FitResult } | { ok: false; error: unknown }> | undefined;
+  try {
+    rated = await mapLimit(ready, DISCOVER.rateConcurrency, async (j) => {
+      if (tripped) throw new Error("JEV circuit breaker open after 3 consecutive failures");
+      let fit: FitResult;
+      try {
+        fit = await rateJob(jev, j, profile, now, ratings);
+      } catch (err) {
+        failures++;
+        if (failures >= 3) {
+          tripped = true;
+          log(`[discover] JEV circuit breaker open after ${failures} consecutive failures`);
+        }
+        throw err;
+      }
+      failures = 0;
+      freshRated++;
+      if (freshRated && freshRated % 10 === 0) {
+        ratings?.save();
+        checkpoint();
+        if (jevLocal()) await waitForCoolGpu();
+      }
+      if (freshRated % 25 === 0 && freshRated > 0) log(`[discover] rated ${freshRated}/${ready.length} (spend $${jev.usage.costUsd.toFixed(4)})`);
+      return fit;
+    });
+  } finally {
+    ratings?.save();
+    if (freshRated > 0) checkpoint();
+  }
   let ratedCount = 0;
-  rated.forEach((r, i) => {
+  (rated ?? []).forEach((r, i) => {
     const job = ready[i] as Job;
+    const message = r.ok ? "" : String(r.error);
     if (r.ok) {
       ratedCount++;
       decided.push({ job, fit: r.value, reason: null });
+    } else if (transient(message)) {
+      // A transient outage must not poison the queue: leave the job retryable next run.
+      decided.push({ job, fit: null, reason: null, retry: true });
     } else {
-      decided.push({ job, fit: null, reason: null, failed: `rating failed: ${String(r.error).slice(0, 120)}` });
+      decided.push({ job, fit: null, reason: null, failed: `rating failed: ${message.slice(0, 120)}` });
     }
   });
 

@@ -78,6 +78,8 @@ export const PATHS = {
   runLock: path.join(ROOT, "data", "runs", "run.lock"),
   /** Daily search-dork query count, kept outside git like every other run record. */
   searchUsage: path.join(ROOT, "data", "runs", "search-usage.json"),
+  /** Last-run counts for each dork/funded pack, also git-ignored. */
+  discoverMeta: path.join(ROOT, "data", "runs", "discover-meta.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
   chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),
@@ -159,15 +161,20 @@ export const JEV = {
 } as const;
 
 /**
- * Smaller requests for a local decision model on a laptop. llama.cpp evaluates a whole decision
- * prompt in one ubatch; 15 fields per call and 25 visible options keep it inside the batch.
+ * Smaller requests for a local decision model on a 6 GB laptop GPU. llama.cpp evaluates a whole
+ * decision prompt in one ubatch; the map-form guard bisects chunks that would exceed this budget.
  */
 export const JEV_LOCAL = {
-  fieldsPerCall: 15,
+  fieldsPerCall: 8,
   maxOptionsForJev: 25,
-  contextTokens: 16384,
-  maxDescriptionChars: 7000,
+  contextTokens: 8192,
+  maxDescriptionChars: 5500,
   timeoutMs: 60_000,
+  /** Suggested llama-server launch flags for the supported CUDA build. */
+  serverFlags: ["-c", "8192", "-b", "2048", "-ub", "2048", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-ngl", "99", "--parallel", "1"] as const,
+  /** Stop rating briefly when the GPU is this hot, resume once it has cooled this far. */
+  thermalPauseC: 73,
+  thermalResumeC: 69,
 } as const;
 
 /** A whole number from the environment, kept between lo and hi; the default when it is unset or not a number. */

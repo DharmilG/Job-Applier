@@ -85,6 +85,7 @@ export class JevClient {
     if (this.provider === "openrouter" && this.siteName) headers["X-OpenRouter-Title"] = this.siteName;
 
     let lastError: JevError | undefined;
+    const started = Date.now();
     for (let attempt = 0; attempt <= JEV.maxRetries; attempt++) {
       if (attempt > 0) await sleep(JEV.retryBaseMs * 2 ** (attempt - 1));
       const controller = new AbortController();
@@ -99,7 +100,7 @@ export class JevClient {
         if (!res.ok) throw new JevError(`JEV ${res.status} on ${label}: ${this.redact(text)}`, res.status, this.redact(text));
         const parsed = DecisionResponse.safeParse(JSON.parse(text));
         if (!parsed.success) throw new JevError(`JEV returned an unexpected shape on ${label}: ${parsed.error.message}`);
-        this.record(parsed.data, label);
+        this.record(parsed.data, label, Date.now() - started);
         this.assertAllAnswered(questions, parsed.data.answers, label);
         return parsed.data.answers;
       } catch (err) {
@@ -117,7 +118,7 @@ export class JevClient {
     throw lastError ?? new JevError(`JEV failed on ${label}`);
   }
 
-  private record(res: DecisionResponse, label: string): void {
+  private record(res: DecisionResponse, label: string, latencyMs = 0): void {
     const u = res.usage ?? {};
     // TypeSafe reports tokens and no cost, so the cost is worked out at the list price. Logged
     // either way, since the daily spend limit is read from the usage log.
@@ -131,7 +132,7 @@ export class JevClient {
       mkdirSync(path.dirname(this.usageLog), { recursive: true });
       appendFileSync(
         this.usageLog,
-        JSON.stringify({ at: new Date().toISOString(), label, id: res.id, model: res.model, provider: this.provider, ...u, cost, ...(u.cost === undefined ? { cost_estimated: true } : {}) }) + "\n",
+        JSON.stringify({ at: new Date().toISOString(), label, id: res.id, model: res.model, provider: this.provider, latencyMs, ...u, cost, ...(u.cost === undefined ? { cost_estimated: true } : {}) }) + "\n",
       );
     } catch {
       /* usage logging is best effort */

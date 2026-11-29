@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { phone as formatPhone } from "@/lib/format";
 import { FileText, Pencil, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,7 +54,7 @@ export default function Profile() {
   const name = person ? `${person.name.first} ${person.name.last}`.trim() : "—";
   const rows: { label: string; display: string; target: Omit<EditTarget, "value"> & { value: unknown } }[] = person ? [
     { label: "Name", display: name, target: { title: "Name", hint: "Given and family name, as a JSON object.", section: "profile", path: "name", value: person.name, json: true } },
-    { label: "Contact", display: `${person.email} · +${person.phone?.countryCode ?? ""} ${person.phone?.national ?? ""}`, target: { title: "Contact", hint: "Email and phone, as used in forms.", section: "profile", path: "contact", value: { email: person.email, phone: person.phone }, json: true } },
+    { label: "Contact", display: `${person.email} · ${formatPhone(person.phone?.countryCode, person.phone?.national)}`, target: { title: "Contact", hint: "Email and phone, as used in forms.", section: "profile", path: "contact", value: { email: person.email, phone: person.phone }, json: true } },
     { label: "Address", display: [person.address?.line1, person.address?.city, person.address?.region, person.address?.postalCode].filter(Boolean).join(", "), target: { title: "Address", hint: "The address given to forms.", section: "profile", path: "address", value: person.address, json: true } },
     { label: "Links", display: [person.links?.portfolio, person.links?.linkedin, person.links?.github, person.links?.twitter].filter(Boolean).join(" · "), target: { title: "Links", hint: "Portfolio, LinkedIn, GitHub, X.", section: "profile", path: "links", value: person.links, json: true } },
     { label: "Education", display: person.education?.map((e) => `${e.school} · ${e.degree}`).join(" · ") ?? "—", target: { title: "Education", hint: "Every school, with the dates and degree.", section: "profile", path: "education", value: person.education, json: true } },

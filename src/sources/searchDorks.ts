@@ -53,6 +53,37 @@ export function tavilyParams(query: string): { query: string; include_domains: s
 }
 
 const Usage = z.object({ day: z.string(), count: z.number().int().nonnegative() });
+const PackMeta = z.object({
+  lastRunAt: z.string(), queued: z.number().int().nonnegative(), companiesAdded: z.number().int().nonnegative(),
+  outreachAdded: z.number().int().nonnegative(), queriesUsed: z.number().int().nonnegative(),
+});
+export type PackMeta = z.infer<typeof PackMeta>;
+
+/** Last-run counts per dork/funded pack, persisted outside git. */
+export function loadDiscoverMeta(file = PATHS.discoverMeta): Record<string, PackMeta> {
+  if (!existsSync(file)) return {};
+  try { return z.record(z.string(), PackMeta).parse(JSON.parse(readFileSync(file, "utf8"))); }
+  catch { return {}; }
+}
+
+export function recordPackRun(
+  pack: string,
+  counts: { queued?: number; companiesAdded?: number; outreachAdded?: number; queriesUsed?: number },
+  file = PATHS.discoverMeta,
+  now = new Date(),
+): void {
+  withStore(() => {
+    const meta = loadDiscoverMeta(file);
+    meta[pack] = {
+      lastRunAt: now.toISOString(),
+      queued: counts.queued ?? 0,
+      companiesAdded: counts.companiesAdded ?? 0,
+      outreachAdded: counts.outreachAdded ?? 0,
+      queriesUsed: counts.queriesUsed ?? 0,
+    };
+    writeAtomic(file, JSON.stringify(meta, null, 2));
+  });
+}
 
 /** One query costs one credit. The counter lives with the other git-ignored run records. */
 export function takeQuery(file = PATHS.searchUsage, now = new Date()): void {
@@ -194,6 +225,9 @@ export function personOf(url: string, snippet: string): PublicPerson {
 
 export type IngestOptions = { queue?: string; targets?: string; outreach?: string; outreachCsv?: string; now?: Date };
 
+/** CLI and HTTP both persist discovered boards to the real target file unless a test overrides it. */
+export const targetFileFor = (opts: { targets?: string }): string => opts.targets ?? PATHS.companiesTarget;
+
 /** Routes one pack's results to the queue, the company seed file and Cold Outreach. */
 export function ingestDorks(results: DorkResult[], opts: IngestOptions = {}): { queued: number; slugs: number; leads: number; people: number } {
   const at = (opts.now ?? new Date()).toISOString();
@@ -218,17 +252,18 @@ export function ingestDorks(results: DorkResult[], opts: IngestOptions = {}): { 
   }, opts.queue);
 
   if (boards.length) {
+    const targetFile = targetFileFor(opts);
     withStore(() => {
       let target = TargetFile.parse({});
-      if (opts.targets && existsSync(opts.targets)) {
-        try { target = TargetFile.parse(JSON.parse(readFileSync(opts.targets, "utf8"))); } catch { target = TargetFile.parse({}); }
+      if (existsSync(targetFile)) {
+        try { target = TargetFile.parse(JSON.parse(readFileSync(targetFile, "utf8"))); } catch { target = TargetFile.parse({}); }
       }
       for (const b of boards) {
         if (target.boards.some((x) => x.slug.toLowerCase() === b.slug.toLowerCase())) continue;
         target.boards.push(b);
         added.slugs++;
       }
-      if (opts.targets) writeAtomic(opts.targets, JSON.stringify(target, null, 2));
+      writeAtomic(targetFile, JSON.stringify(target, null, 2));
     });
   }
 

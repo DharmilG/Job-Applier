@@ -19,6 +19,7 @@ export type EngineStatus = {
   jobs: EngineJob[];
   search: SearchStatus;
   funded: FundedStatus;
+  discoverMeta: Record<string, { lastRunAt: string; queued: number; companiesAdded: number; outreachAdded: number; queriesUsed: number }>;
 };
 
 export type CandidateProfile = {

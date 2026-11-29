@@ -219,16 +219,25 @@ JEV_MODEL=ggml-org/Kev-4B-GGUF:Q4_K_M
 Start the llama.cpp server on this machine before a local run:
 
 ```powershell
-llama-server -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 16384 -b 4096 -ub 4096 -ngl 99
+llama-server.exe -hf ggml-org/Kev-4B-GGUF:Q4_K_M --port 9931 -c 8192 -b 2048 -ub 2048 -fa on -ctk q8_0 -ctv q8_0 -ngl 99 --parallel 1
+```
+
+Or let the tool launch it detached and wait for `/health`:
+
+```powershell
+npx jev gpu start-decision
 ```
 
 llama.cpp serves TypeSafe's System One contract at `POST /v1/systemone`. The
 batch flags matter: a decision prompt is evaluated in one ubatch, and the
-default 512-token physical batch is too small for a long form. In local mode
-the tool also asks 15 fields per mapping call and shows at most 25 dropdown
+default 512-token physical batch is too small for a long form. `-fa on` plus
+q8_0 KV cache keeps an 8k context inside 6 GB of VRAM on an RTX 3050. In local
+mode the tool asks 8 fields per mapping call and shows at most 25 dropdown
 options, both tunable in `src/config.ts` (`JEV_LOCAL`). Descriptions are capped
-at 7,000 characters and a call may take 60 seconds. Local cost is always $0,
-so the spend cap and the cost report stay truthful.
+at 5,500 characters, a call may take 60 seconds, and an oversized map-form
+chunk is bisected automatically. Ratings are checkpointed every 10 jobs, and
+transient server errors leave jobs retryable instead of skipping them.
+Local cost is always $0, so the spend cap and the cost report stay truthful.
 
 Ollama is **not** a System One backend. Its `/v1/systemone` route exists but
 rejects ordinary chat models (`"is not a llama.cpp decision model"`). Use

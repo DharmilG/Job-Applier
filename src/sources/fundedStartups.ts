@@ -83,6 +83,7 @@ export function parseEntrackrHtml(html: string, source = "entrackr"): Article[] 
 /** Deterministic pre-filter: save model calls on stale or unrelated articles. */
 export function preFilterArticles(articles: Article[], now = new Date(), maxAgeDays = FUNDED.maxAgeDays): Article[] {
   return articles.filter((a) => {
+    if (isRoundup(a.title)) return false;
     if (!KEYWORDS.test(a.title)) return false;
     if (!a.publishedAt) return true;
     const age = (now.getTime() - Date.parse(a.publishedAt)) / 86_400_000;
@@ -111,14 +112,28 @@ export const SCREEN_QUESTIONS = {
 };
 
 const FUNDED_STAGES = new Set(["pre_seed", "seed", "series_a", "series_b"]);
-const STOP_PREFIX = /^(exclusive|decoding|fintrackr|weekly funding report|news|report|snippets)\s*:\s*/i;
-const COMPANY_STOP = /^(the|a|an|how|why|what|india|startup|startups|exclusive|decoding)$/i;
+const STOP_PREFIX = /^(exclusive|breaking|report|update|decoding|fintrackr|weekly funding report|news|snippets)\s*:\s*/i;
+const COMPANY_STOP = /^(the|a|an|how|why|what|india|startup|startups|exclusive|decoding|to|and|weekly|from|funding|report)$/i;
+const FUNDING_VERB = /\b(raises?|secures?|bags?|snags?|closes?|lands?|nets?|gets|picks up|raised)\b/i;
+const ROUNDUP = /^(weekly funding report|from .* to .*|funding galore|funding and acquisitions|startups? to watch|top \d+|this week in)/i;
 
-/** Company name from a headline, without trusting the rest of the article. */
-export function companyOf(title: string): string {
-  const clean = title.replace(STOP_PREFIX, "");
-  return /([A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,2})/.exec(clean)?.[0]
-    .split(/\s+/).filter((w) => !COMPANY_STOP.test(w)).slice(0, 3).join(" ") || clean.slice(0, 40);
+/** True for listicles and roundups that describe many companies, not one lead. */
+export function isRoundup(title: string): boolean {
+  return ROUNDUP.test(title.replace(STOP_PREFIX, "").trim());
+}
+
+/** Company name from a headline or a verified domain, without trusting the rest of the article. */
+export function companyOf(title: string, domain?: string): string {
+  if (domain) {
+    const label = domain.split(".")[0]?.replace(/[-_]/g, " ").trim();
+    if (label && label.length > 2) return label.replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  const clean = title.replace(STOP_PREFIX, "").trim();
+  const beforeVerb = FUNDING_VERB.exec(clean)?.index ?? clean.length;
+  const head = clean.slice(0, beforeVerb);
+  const words = head.match(/[A-Z][A-Za-z0-9&.-]*/g) ?? [];
+  const kept = words.filter((w) => !COMPANY_STOP.test(w) && !/^(To|And| weekly)$/i.test(w)).slice(0, 3);
+  return kept.join(" ") || clean.slice(0, 40);
 }
 
 function details(article: Article): { amount?: string; investors: string[] } {
@@ -310,6 +325,7 @@ export async function runFundedRadar(opts: RadarOptions): Promise<{ articles: nu
     if (!screened) continue;
     kept++;
     const domain = await findArticleDomain(article, opts, sourceHosts) ?? undefined;
+    if (domain) screened.company = companyOf(screened.article.title, domain);
     if (domain) {
       const board = await probeAts(screened.company, domain, opts.fetcher);
       if (board && registerBoard(board, screened.company, opts.files?.targets)) boards++;
@@ -322,8 +338,10 @@ export async function runFundedRadar(opts: RadarOptions): Promise<{ articles: nu
       contacts = scans[0]?.contacts ?? [];
       brief = await researchCompany(domain, undefined, clock);
     }
+    const before = loadOutreach(opts.files?.outreach).entries.length;
     upsertLead(screened, domain, brief, contacts, opts.files);
-    leads++;
+    const after = loadOutreach(opts.files?.outreach).entries.length;
+    if (after > before) leads++;
   }
   return { articles: articles.length, screened: fresh.length, kept, leads, boards };
 }

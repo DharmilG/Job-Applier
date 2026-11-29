@@ -21,7 +21,7 @@ export const useDashboard = () => useContext(DashboardContext);
 
 /** One place that reads every route the screens need. A failed read keeps the last good value. */
 /** Live job events. The stream is opened only while the calling screen is mounted. */
-export function useJobEvents(onJob?: (event: { jobId: string; state: string; counts?: Record<string, number> }) => void) {
+export function useJobEvents(onJob?: (event: { jobId: string; state: string; counts?: Record<string, number>; pack?: string }) => void) {
   const { refresh } = useDashboard();
   const callback = useRef(onJob);
   callback.current = onJob;
@@ -29,9 +29,9 @@ export function useJobEvents(onJob?: (event: { jobId: string; state: string; cou
     const source = new EventSource("/api/live/stream");
     source.onmessage = (message) => {
       try {
-        const event = JSON.parse(message.data) as { type?: string; jobId?: string; state?: string; counts?: Record<string, number> };
+        const event = JSON.parse(message.data) as { type?: string; jobId?: string; state?: string; counts?: Record<string, number>; pack?: string };
         if (event.type !== "job" || !event.jobId) return;
-        callback.current?.({ jobId: event.jobId, state: event.state ?? "", counts: event.counts });
+        callback.current?.({ jobId: event.jobId, state: event.state ?? "", counts: event.counts, pack: event.pack });
         void refresh();
       } catch {
         /* a malformed event is dropped */

@@ -1,0 +1,51 @@
+/** Detached launch of the local Kev-4B server. Never holds an agent shell open. */
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { JEV_LOCAL, childEnv } from "../config.js";
+import { loadGpuState, rememberDecisionPid } from "../util/gpuSlot.js";
+
+const healthUrl = () => {
+  try { return `${new URL(process.env.JEV_BASE_URL ?? "http://127.0.0.1:9931/v1/systemone").origin}/health`; }
+  catch { return "http://127.0.0.1:9931/health"; }
+};
+
+async function healthy(): Promise<boolean> {
+  try {
+    const res = await fetch(healthUrl(), { signal: AbortSignal.timeout(2500) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function serverPath(): string {
+  const configured = process.env.LLAMA_SERVER_PATH?.trim();
+  if (configured) return configured;
+  return process.platform === "win32" ? "E:\\Tools\\llama-cpp\\llama-server.exe" : "llama-server";
+}
+
+/** Starts llama-server detached, records its PID and waits for /health. */
+export async function startDecisionServer(opts: { waitMs?: number } = {}): Promise<{ pid: number; alreadyRunning: boolean }> {
+  if (await healthy()) {
+    const tracked = loadGpuState().decisionPid;
+    return { pid: tracked ?? 0, alreadyRunning: true };
+  }
+  const executable = serverPath();
+  if (process.platform === "win32" && !existsSync(executable)) throw new Error(`llama-server not found at ${executable}. Set LLAMA_SERVER_PATH.`);
+  const args = [
+    "-hf", "ggml-org/Kev-4B-GGUF:Q4_K_M",
+    "--port", "9931",
+    ...JEV_LOCAL.serverFlags,
+  ];
+  const child = spawn(executable, args, { detached: true, stdio: "ignore", windowsHide: true, env: childEnv() });
+  child.unref();
+  if (!child.pid) throw new Error("llama-server did not start");
+  rememberDecisionPid(child.pid);
+  const deadline = Date.now() + (opts.waitMs ?? 120_000);
+  while (Date.now() < deadline) {
+    if (await healthy()) return { pid: child.pid, alreadyRunning: false };
+    await sleep(1500);
+  }
+  throw new Error(`llama-server started (PID ${child.pid}) but /health did not answer in time`);
+}

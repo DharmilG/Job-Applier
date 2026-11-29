@@ -8,7 +8,7 @@
  * Checkboxes: a noul, "should this be checked".
  * File inputs: resume upload, no model needed.
  */
-import { FORM, CACHE, PATHS, jevFieldsPerCall, jevMaxOptions } from "../config.js";
+import { FORM, CACHE, PATHS, JEV_LOCAL, jevFieldsPerCall, jevLocal, jevMaxOptions } from "../config.js";
 import { hashOf, KeyedCache } from "../util/cache.js";
 import { isoOf, shapedForBox, toYmd } from "../util/dates.js";
 import type { JevClient } from "../jev/client.js";
@@ -25,6 +25,10 @@ import { chooseResume } from "../documents/resumeSelect.js";
 import { loadQueue } from "../jobs/queue.js";
 
 const NONE = "__none__";
+
+/** Rough token estimate used only to keep local requests inside the model's context. */
+export const estimateTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3.5);
+export const localTokenBudget = (): number => Math.floor(JEV_LOCAL.contextTokens * 0.78);
 
 export function buildFormState(profile: Profile, job: Job, dump: FieldsDump, fields: DumpedField[]): Record<string, unknown> {
   const later = sponsorshipLater(profile);
@@ -425,12 +429,19 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
   const ask = async (chunk: DumpedField[]): Promise<Record<string, Answer>> => {
     const questions = questionsFor(chunk);
     if (!Object.keys(questions).length) return {};
+    const split = async () => {
+      const half = Math.ceil(chunk.length / 2);
+      return { ...(await ask(chunk.slice(0, half))), ...(await ask(chunk.slice(half))) };
+    };
+    if (jevLocal() && chunk.length > 1) {
+      const state = buildFormState(profile, job, dump, chunk);
+      if (estimateTokens({ state, questions }) > localTokenBudget()) return split();
+    }
     try {
       return await jev.decide(buildFormState(profile, job, dump, chunk), questions, `map-form:${job.id}:${job.company}`);
     } catch (err) {
-      if (chunk.length < 2 || !/max_tokens_exceeded|context length|too large/i.test(err instanceof Error ? err.message : "")) throw err;
-      const half = Math.ceil(chunk.length / 2);
-      return { ...(await ask(chunk.slice(0, half))), ...(await ask(chunk.slice(half))) };
+      if (chunk.length < 2 || !/max_tokens_exceeded|context length|too large|exceeds the available context size/i.test(err instanceof Error ? err.message : "")) throw err;
+      return split();
     }
   };
   const perCall = jevFieldsPerCall();
