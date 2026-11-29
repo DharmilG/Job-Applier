@@ -8,6 +8,7 @@ import { postDescribeFilter } from "../src/jobs/hardFilters.js";
 import { decisionLogTail } from "../src/run/decisionServer.js";
 import { decisionServerAlive, purgeStaleGeo } from "../src/discover.js";
 import { cleanEmailAddress, filterContactsForDomain, NOISE_DOMAINS, contact } from "../src/outreach/deepContacts.js";
+import { extractEmails } from "../src/outreach/findContacts.js";
 import { recipientCandidates } from "../src/outreach/verify.js";
 import { cleanOutreach } from "../src/outreach/clean.js";
 import { takeQuery } from "../src/sources/searchDorks.js";
@@ -90,6 +91,7 @@ describe("deep email junk filtering", () => {
     expect(cleanEmailAddress("\\u003e__info@zensar.com")).toBe("info@zensar.com");
     expect(cleanEmailAddress("u003einfo@postman.com")).toBe("info@postman.com");
     expect(cleanEmailAddress("'dev@acme.invalid'")).toBe("dev@acme.invalid");
+    expect(extractEmails("__info@acme.invalid", "https://acme.invalid", NOW().toISOString()).map((c) => c.email)).toEqual(["info@acme.invalid"]);
   });
   it("refuses placeholder domains and off-domain addresses", () => {
     for (const d of NOISE_DOMAINS) expect(contact(`founder@${d}`, "html", "x", "https://example.invalid", NOW().toISOString(), 0.6)).toBeNull();
