@@ -26,6 +26,8 @@ import { findContacts } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
 import { checkDraft, draftEmail } from "../outreach/draftEmail.js";
 import { deliver } from "../outreach/delivery.js";
+import { runDorkPack } from "../sources/searchDorks.js";
+import { runFundedRadar } from "../sources/fundedStartups.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
 import { writeBackAnswers } from "../browser/writeBack.js";
 import { reportPage } from "./page.js";
@@ -284,6 +286,30 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         console.log(`${saved.company} | ${saved.title} → answer queued (${live.failed[0] ?? "form not open"})`);
         return json(res, { ok: true, via: "queue" });
       }
+      if (url.pathname === "/api/discover/dorks") {
+        const p = z.object({ pack: z.enum(["india_roles", "global_remote"]).default("india_roles") }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("dorks", async () => {
+          const { results, routed } = await runDorkPack(p.data.pack);
+          emit({ type: "job", jobId: job.id, state: `${results.length} results`, at: new Date().toISOString() });
+          return { found: results.length, ...routed };
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/funded") {
+        const p = z.object({
+          limit: z.number().int().min(1).max(40).optional(),
+          enrich: z.boolean().default(true),
+          resolveDomains: z.boolean().default(false),
+        }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("funded", async () => runFundedRadar({
+          profile: loadProfile(), jev: new JevClient(),
+          ...(p.data.limit !== undefined ? { limit: p.data.limit } : {}),
+          enrich: p.data.enrich, resolveDomains: p.data.resolveDomains,
+        }));
+        return json(res, { ok: true, jobId: job.id });
+      }
       if (url.pathname === "/api/outreach/add") {
         const p = OutreachAdd.safeParse(body);
         if (!p.success) return bad(p.error);
@@ -355,12 +381,12 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         let draftBody = p.data.body ?? "";
         let resumeVariant = lead.resumeVariant;
         if (!subject || !draftBody) {
-          const draft = await draftEmail({ kind: p.data.kind, company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
+          const draft = await draftEmail({ kind: p.data.kind, company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, funding: lead.funding, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
           subject = draft.subject;
           draftBody = draft.body;
           resumeVariant = draft.resumeVariant;
         }
-        checkDraft({ subject, body: draftBody }, profile, p.data.kind);
+        checkDraft({ subject, body: draftBody }, profile, p.data.kind, { funding: lead.funding, brief: lead.researchBrief });
         mutateOutreach((list) => {
           const e = list.entries.find((x) => x.id === p.data.id);
           if (e) {

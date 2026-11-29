@@ -37,6 +37,8 @@ import { askPassword } from "./accounts/ask.js";
 import { connect as connectGmail, connectCompose, disconnect as disconnectGmail, loadGmail } from "./mail/gmail.js";
 import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
+import { runDorkPack } from "./sources/searchDorks.js";
+import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
 import { draftEmail } from "./outreach/draftEmail.js";
@@ -91,6 +93,36 @@ program
     console.log(`${summary.queued} queued (score ≥ ${DISCOVER.applyThreshold}), ${summary.belowThreshold} below threshold, ${summary.skippedByJev} skipped by JEV.`);
     console.log(`JEV: ${summary.jevCalls} calls, $${summary.jevCostUsd.toFixed(4)}.\n`);
     printTable(top);
+  });
+
+program
+  .command("dorks [pack]")
+  .description("Run a public search-dork pack: india_roles (default) or global_remote")
+  .option("--json", "print the routed counts as JSON")
+  .action(async (pack: string | undefined, o: { json?: boolean }) => {
+    const name = pack === "global_remote" ? "global_remote" : "india_roles";
+    const { results, routed } = await runDorkPack(name);
+    if (o.json) return console.log(JSON.stringify({ pack: name, found: results.length, ...routed }, null, 2));
+    console.log(`${name}: ${results.length} results · ${routed.queued} queued · ${routed.slugs} new boards · ${routed.leads} outreach leads`);
+  });
+
+program
+  .command("funded")
+  .description("Scan public funding feeds with Kev-4B and add software startups to Cold Outreach")
+  .option("--limit <n>", "read at most n articles", int)
+  .option("--no-enrich", "skip public contact and research enrichment")
+  .option("--no-rate", "skip Kev-4B screening and use headline keywords")
+  .option("--resolve-domains", "allow one capped search lookup when an article links no domain")
+  .option("--json", "print the summary as JSON")
+  .action(async (o: { limit?: number; enrich: boolean; rate: boolean; resolveDomains?: boolean; json?: boolean }) => {
+    const summary = await runFundedRadar({
+      profile: loadProfile(), jev: new JevClient(),
+      ...(o.limit !== undefined ? { limit: o.limit } : {}),
+      enrich: o.enrich, rate: o.rate,
+      ...(o.resolveDomains ? { resolveDomains: true } : {}),
+    });
+    if (o.json) return console.log(JSON.stringify(summary, null, 2));
+    console.log(`Funding radar: ${summary.articles} articles, ${summary.kept} kept by Kev-4B, ${summary.leads} leads, ${summary.boards} boards registered.`);
   });
 
 program
@@ -693,7 +725,7 @@ program
       const lead = loadOutreach().entries.find((e) => e.id === id || e.id.startsWith(id));
       if (!lead) return console.log(`No outreach lead ${id}`);
       const profile = loadProfile();
-      const draft = await draftEmail({ kind: o.followup ? "followup" : "initial", company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
+      const draft = await draftEmail({ kind: o.followup ? "followup" : "initial", company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, funding: lead.funding, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
       mutateOutreach((list) => {
         const e = list.entries.find((x) => x.id === lead.id);
         if (e) { e.draft = { ...draft, kind: o.followup ? "followup" : "initial", createdAt: new Date().toISOString(), approved: false }; e.resumeVariant = draft.resumeVariant; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString(); }

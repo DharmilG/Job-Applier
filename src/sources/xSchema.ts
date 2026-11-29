@@ -82,13 +82,24 @@ export const FollowUpRecord = z.object({
 });
 export type FollowUpRecord = z.infer<typeof FollowUpRecord>;
 
+export const FundingInfo = z.object({
+  stage: z.enum(["pre_seed", "seed", "series_a", "series_b", "bootstrapped"]),
+  amount: z.string().max(80).optional(),
+  announcedAt: z.string().max(40).optional(),
+  investors: z.array(z.string().max(120)).max(20).default([]),
+  articleUrl: z.string(),
+  source: z.string(),
+});
+export type FundingInfo = z.infer<typeof FundingInfo>;
+
 export const OutreachEntry = z.object({
   id: z.string().min(1),
   tweetUrl: z.string().min(1),
   founderHandle: z.string().min(1),
   company: z.string().optional(),
   domain: z.string().optional(),
-  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post"]).default("x"),
+  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post", "funded_radar"]).default("x"),
+  funding: FundingInfo.optional(),
   email: z.string().optional(),
   dmMethod: z.string().optional(),
   contacts: z.array(PublicContact).default([]),

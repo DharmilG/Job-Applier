@@ -8,7 +8,7 @@ import { z } from "zod";
 import { PATHS, REPORT } from "../config.js";
 import { QueueStatus } from "../jobs/queue.js";
 import { parseCsv, statusKeyOf, takehomeRecords, toRecord, type Row } from "../log/csv.js";
-import { XOutreachFile } from "../sources/xSchema.js";
+import { XOutreachFile, type FundingInfo } from "../sources/xSchema.js";
 import { loadTargets } from "../sources/companiesTarget.js";
 import { loadReport } from "../browser/report.js";
 import type { QueueEntry } from "../jobs/queue.js";
@@ -24,6 +24,7 @@ export type OutreachView = {
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
+  funding: FundingInfo | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
   roleSummary: string; score: number; status: string; replyKind: string; replySnippet: string; updatedAt: string;
 };
@@ -78,6 +79,7 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       researchBrief: e.researchBrief ? `${e.researchBrief.companySummary} ${e.researchBrief.productNotes}`.trim().slice(0, 400) : "",
       resumeVariant: e.resumeVariant, draftSubject: e.draft?.subject ?? "", draftBody: e.draft?.body ?? "", draftApproved: e.draft?.approved ?? false,
       sendStatus: e.sendStatus, followUpCount: e.followUpCount, lastContactedAt: e.lastContactedAt ?? "", threadId: e.threadId ?? "",
+      funding: e.funding ?? null,
       followUps: e.followUps.map((f) => ({ sentAt: f.sentAt, subject: f.subject, deliveryTier: f.deliveryTier, ...(f.messageId ? { messageId: f.messageId } : {}), ...(f.threadId ? { threadId: f.threadId } : {}) })),
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,
       replyKind: e.replyKind ?? "", replySnippet: e.replySnippet ?? "", updatedAt: e.updatedAt,
@@ -85,8 +87,11 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
     .sort((a, b) => {
       const av = key(a);
       const bv = key(b);
-      if (typeof av === "number" && typeof bv === "number") return bv - av;
-      return String(bv).localeCompare(String(av));
+      const primary = typeof av === "number" && typeof bv === "number" ? bv - av : String(bv).localeCompare(String(av));
+      if (primary) return primary;
+      // Funded rounds rank ahead of bootstrapped leads, and both ahead of unfunded leads.
+      const rank = (e: OutreachView) => !e.funding ? 2 : e.funding.stage === "bootstrapped" ? 1 : 0;
+      return rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt);
     });
 }
 

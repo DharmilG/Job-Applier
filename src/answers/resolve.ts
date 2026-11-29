@@ -446,12 +446,12 @@ export const askWriter = (prompt: string, system: string): Promise<string> => ca
  * or the form itself does not name. A claim that is not supported holds the form for the person.
  * This runs for every backend, including OpenCode, Qwen and a remembered answer.
  */
-export function claimProblems(res: Resolution, profile: Profile, entry: QueueEntry | null, open: OpenField[]): { problems: string[]; bad: Set<string> } {
+export function claimProblems(res: Resolution, profile: Profile, entry: QueueEntry | null, open: OpenField[], extra: readonly string[] = []): { problems: string[]; bad: Set<string> } {
   const corpus = JSON.stringify({
     facts: profile.facts, summary: profile.summary, experience: profile.experience, projects: profile.projects,
     skills: profile.skills, education: profile.education, name: profile.name, links: profile.links,
     address: profile.address, answers: profile.answers, posting: entry?.job.description ?? "",
-    form: open.map((f) => [f.label, f.question, f.options]),
+    form: open.map((f) => [f.label, f.question, f.options]), extra,
   }).toLowerCase();
   const plain = new Set(DOCUMENTS.plainWords.map((w) => w.toLowerCase()));
   const problems = new Set<string>();

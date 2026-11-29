@@ -176,6 +176,13 @@ function envCount(name: string, fallback: number, lo = 1, hi = 8): number {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 }
 
+/** 0, false or no means off; anything else means on. */
+function envBool(name: string, fallback: boolean): boolean {
+  const raw = (process.env[name] ?? "").trim().toLowerCase();
+  if (!raw) return fallback;
+  return raw !== "0" && raw !== "false" && raw !== "no";
+}
+
 export const DISCOVER = {
   /** Only postings this fresh are considered. */
   maxAgeDays: 14,
@@ -649,6 +656,25 @@ export const SEARCH = {
 } as const;
 
 export type SearchProvider = (typeof SEARCH.providers)[number];
+
+/** Public funding-news radar. Feeds were checked read-only; Entrackr has no working RSS. */
+export const FUNDED = {
+  feeds: [
+    { name: "inc42", url: "https://inc42.com/feed/", kind: "rss" as const },
+    { name: "inc42-startups", url: "https://inc42.com/startups/feed/", kind: "rss" as const },
+    { name: "yourstory", url: "https://yourstory.com/feed", kind: "rss" as const },
+    { name: "techcrunch-startups", url: "https://techcrunch.com/category/startups/feed/", kind: "rss" as const },
+  ],
+  entrackr: { url: "https://entrackr.com/", kind: "html" as const },
+  maxAgeDays: 14,
+  includeBootstrapped: envBool("FUNDED_INCLUDE_BOOTSTRAPPED", true),
+  maxArticlesPerRun: 40,
+  atsProbeLimitPerCompany: 3,
+  softwareMinFunded: 0.65,
+  softwareMinBootstrapped: 0.75,
+  indiaOrRemoteMin: 0.55,
+  pageCacheMs: 6 * 60 * 60_000,
+} as const;
 
 export function searchProvider(): SearchProvider {
   const asked = (process.env.SEARCH_PROVIDER ?? "").trim().toLowerCase();
