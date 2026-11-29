@@ -76,6 +76,8 @@ export const PATHS = {
   /** Short locks around read-modify-write of the records, and the lock a browser run holds. */
   locks: path.join(ROOT, "data", "runs", "locks"),
   runLock: path.join(ROOT, "data", "runs", "run.lock"),
+  /** Daily search-dork query count, kept outside git like every other run record. */
+  searchUsage: path.join(ROOT, "data", "runs", "search-usage.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
   chromePid: path.join(ROOT, "data", "runs", "chrome.pid"),
@@ -632,6 +634,26 @@ export const OUTREACH = {
   gapMs: 60_000,
   composeLink: "https://mail.google.com/mail/?view=cm",
 } as const;
+
+/** Public search-dork discovery. Keys stay in .env; the runner never logs them. */
+export const SEARCH = {
+  providers: ["serper", "tavily", "searxng"] as const,
+  defaultProvider: "serper" as const,
+  /** One credit per query at num=10 on Serper's free tier. */
+  dailyCap: envCount("SEARCH_DAILY_CAP", 30, 1, 500),
+  afterDays: envCount("SEARCH_AFTER_DAYS", 7, 1, 90),
+  serper: { url: "https://google.serper.dev/search", num: envCount("SEARCH_NUM", 10, 1, 100) },
+  tavily: { url: "https://api.tavily.com/search", maxResults: envCount("SEARCH_NUM", 10, 1, 100) },
+  searxng: { url: process.env.SEARXNG_URL?.trim() || "http://127.0.0.1:8888/search" },
+  timeoutMs: 20_000,
+} as const;
+
+export type SearchProvider = (typeof SEARCH.providers)[number];
+
+export function searchProvider(): SearchProvider {
+  const asked = (process.env.SEARCH_PROVIDER ?? "").trim().toLowerCase();
+  return SEARCH.providers.find((p) => p === asked) ?? SEARCH.defaultProvider;
+}
 
 /** Help for the person when a form waits on them (`src/run/assist.ts`). */
 export const ASSIST = {

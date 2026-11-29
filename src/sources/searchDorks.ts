@@ -1,0 +1,250 @@
+/**
+ * Public search-dork discovery. One query per pack, provider-agnostic, capped per day.
+ * ATS links become queue entries and target slugs; hiring posts and public profile links become
+ * Cold Outreach leads. No credential is ever logged and every payload is parsed with Zod.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { PATHS, SEARCH, searchProvider, type SearchProvider } from "../config.js";
+import { canonicalUrl, jobId, type Ats, type Job } from "../jobs/normalize.js";
+import { entryFor, mutateQueue } from "../jobs/queue.js";
+import { withStore, writeAtomic } from "../util/store.js";
+import { TargetFile } from "./companiesTarget.js";
+import { ashbySlug } from "./ats/ashby.js";
+import { greenhouseSlug } from "./ats/greenhouse.js";
+import { leverSlug } from "./ats/lever.js";
+import { XOutreachFile, type OutreachEntry, type PublicPerson } from "./xSchema.js";
+import { loadOutreach, mutateOutreach, saveOutreachCsv } from "./xDiscover.js";
+
+export type DorkPackName = "india_roles" | "global_remote";
+export type DorkResult = { url: string; title: string; snippet: string; pack: DorkPackName };
+type Fetcher = typeof fetch;
+
+const ATS_SITES = "(site:jobs.ashbyhq.com OR site:job-boards.greenhouse.io OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:apply.workable.com)";
+const ROLE_WORDS = '("Software Engineer" OR "Backend" OR "Full Stack" OR "SDE" OR "Intern")';
+const INDIA_PLACES = '("India" OR "Bengaluru" OR "Bangalore" OR "Ahmedabad" OR "Mumbai" OR "Pune" OR "Hyderabad" OR "Gurugram" OR "Noida")';
+const SENIOR_CUT = '-senior -staff -principal -"3+ years" -"5+ years"';
+
+/** Builds the exact Google dork for a pack, with the lookback date filled in. */
+export function packQuery(pack: DorkPackName, after: string): string {
+  return pack === "india_roles"
+    ? `${ATS_SITES} ${ROLE_WORDS} ${INDIA_PLACES} ${SENIOR_CUT} after:${after}`
+    : `${ATS_SITES} ${ROLE_WORDS} ("Remote") ("Worldwide" OR "Global" OR "APAC" OR "Anywhere" OR "India") ${SENIOR_CUT} -"US only" -"United States only" -"hybrid" -"on-site" after:${after}`;
+}
+
+export function afterDate(now = new Date(), days = SEARCH.afterDays): string {
+  return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Tavily has no site:/after: syntax: convert the dork to its own domain and date fields. */
+export function tavilyParams(query: string): { query: string; include_domains: string[]; start_date?: string } {
+  const domains = [...query.matchAll(/site:([^\s)]+)/g)].map((m) => m[1]?.replace(/[()]/g, "") ?? "").filter(Boolean);
+  const after = /after:(\d{4}-\d{2}-\d{2})/.exec(query)?.[1];
+  const clean = query
+    .replace(/site:[^\s)]+/g, "")
+    .replace(/after:\d{4}-\d{2}-\d{2}/g, "")
+    .replace(/\(\s*OR\s*/g, "(")
+    .replace(/\s+OR\s+/g, " OR ")
+    .replace(/[()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { query: clean, include_domains: [...new Set(domains)], ...(after ? { start_date: after } : {}) };
+}
+
+const Usage = z.object({ day: z.string(), count: z.number().int().nonnegative() });
+
+/** One query costs one credit. The counter lives with the other git-ignored run records. */
+export function takeQuery(file = PATHS.searchUsage, now = new Date()): void {
+  withStore(() => {
+    const day = now.toISOString().slice(0, 10);
+    let usage = Usage.parse({ day, count: 0 });
+    if (existsSync(file)) {
+      try {
+        const found = Usage.parse(JSON.parse(readFileSync(file, "utf8")));
+        if (found.day === day) usage = found;
+      } catch {
+        /* a broken counter starts fresh for today, never blocks the run */
+      }
+    }
+    if (usage.count >= SEARCH.dailyCap) throw new Error(`search daily cap of ${SEARCH.dailyCap} queries reached`);
+    usage.count += 1;
+    writeAtomic(file, JSON.stringify(usage, null, 2));
+  });
+}
+
+const SerperReply = z.object({ organic: z.array(z.object({ link: z.string(), title: z.string().default(""), snippet: z.string().default("") })).default([]) });
+const TavilyReply = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().default(""), content: z.string().default("") })).default([]) });
+const SearxReply = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().default(""), content: z.string().optional() })).default([]) });
+
+async function json(fetcher: Fetcher, url: string, init: RequestInit): Promise<unknown> {
+  const res = await fetcher(url, { ...init, signal: AbortSignal.timeout(SEARCH.timeoutMs) });
+  if (!res.ok) throw new Error(`search returned ${res.status}`);
+  return res.json();
+}
+
+/** Runs one pack through the chosen provider. Each call consumes exactly one daily credit. */
+export async function searchPack(
+  pack: DorkPackName,
+  opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date } = {},
+): Promise<DorkResult[]> {
+  const provider = opts.provider ?? searchProvider();
+  const after = opts.after ?? afterDate(opts.now);
+  const query = packQuery(pack, after);
+  const fetcher = opts.fetcher ?? fetch;
+  takeQuery(opts.usageFile, opts.now);
+
+  let raw: DorkResult[] = [];
+  if (provider === "serper") {
+    const key = process.env.SERPER_API_KEY?.trim();
+    if (!key) throw new Error("SERPER_API_KEY is not set. Add it to .env.");
+    const reply = SerperReply.parse(await json(fetcher, SEARCH.serper.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-API-KEY": key },
+      body: JSON.stringify({ q: query, num: SEARCH.serper.num, ...(pack === "india_roles" ? { gl: "in" } : {}) }),
+    }));
+    raw = reply.organic.map((r) => ({ url: r.link, title: r.title, snippet: r.snippet, pack }));
+  } else if (provider === "tavily") {
+    const key = process.env.TAVILY_API_KEY?.trim();
+    if (!key) throw new Error("TAVILY_API_KEY is not set. Add it to .env.");
+    const params = tavilyParams(query);
+    const reply = TavilyReply.parse(await json(fetcher, SEARCH.tavily.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ api_key: key, query: params.query, include_domains: params.include_domains, start_date: params.start_date, max_results: SEARCH.tavily.maxResults, search_depth: "basic" }),
+    }));
+    raw = reply.results.map((r) => ({ url: r.url, title: r.title, snippet: r.content, pack }));
+  } else {
+    const url = `${SEARCH.searxng.url}?q=${encodeURIComponent(query)}&format=json&language=en-IN`;
+    const reply = SearxReply.parse(await json(fetcher, url, { method: "GET", headers: { accept: "application/json" } }));
+    raw = reply.results.map((r) => ({ url: r.url, title: r.title, snippet: r.content ?? "", pack }));
+  }
+
+  const seen = new Set<string>();
+  return raw.filter((r) => {
+    let url: string;
+    try { url = canonicalUrl(r.url); } catch { return false; }
+    if (seen.has(url)) return false;
+    seen.add(url);
+    return true;
+  }).map((r) => ({ ...r, url: canonicalUrl(r.url) }));
+}
+
+function atsOf(url: string, pack: DorkPackName): { job: Job; ats: Ats; slug: string; region: string } | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  let ats: Ats;
+  let slug = "";
+  if (host.includes("greenhouse.io")) {
+    ats = "greenhouse";
+    slug = greenhouseSlug(url) ?? "";
+  } else if (host.includes("ashbyhq.com")) {
+    ats = "ashby";
+    slug = ashbySlug(url) ?? "";
+  } else if (host.includes("lever.co")) {
+    ats = "lever";
+    slug = leverSlug(url) ?? "";
+  } else if (host.includes("workable.com")) {
+    ats = "other";
+    slug = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+  } else return null;
+  if (!slug) return null;
+  return {
+    job: {
+      id: jobId(url), source: `dork:${pack}:${ats}:${slug}`, company: slug.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+      title: "Software Engineer", url, ats, locations: [], postedAt: null, terms: [], sponsorship: "unknown", degrees: [], category: null,
+    },
+    ats,
+    slug,
+    region: pack === "india_roles" ? "India" : "Remote",
+  };
+}
+
+function companyOf(title: string, fallback: string): string {
+  return /([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+)?)/.exec(title)?.[1] ?? fallback;
+}
+
+function personOf(url: string, snippet: string): PublicPerson {
+  const platform: PublicPerson["platform"] = /linkedin\.com/i.test(url) ? "linkedin" : /x\.com|twitter\.com/i.test(url) ? "x" : /github\.com/i.test(url) ? "github" : "website";
+  const roleKind: PublicPerson["roleKind"] = /founder|ceo|cto/i.test(snippet) ? "founder" : /hr|recruit|talent|people/i.test(snippet) ? "hr" : /engineer|developer/i.test(snippet) ? "engineering" : "other";
+  const name = /^@?([\w-]+)/.exec(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "")?.[1] ?? platform;
+  return { name, roleKind, profileUrl: url, platform, sourceUrl: url };
+}
+
+export type IngestOptions = { queue?: string; targets?: string; outreach?: string; outreachCsv?: string; now?: Date };
+
+/** Routes one pack's results to the queue, the company seed file and Cold Outreach. */
+export function ingestDorks(results: DorkResult[], opts: IngestOptions = {}): { queued: number; slugs: number; leads: number; people: number } {
+  const at = (opts.now ?? new Date()).toISOString();
+  const added = { queued: 0, slugs: 0, leads: 0, people: 0 };
+  const boards: { ats: "greenhouse" | "lever" | "ashby"; slug: string; company: string; region: string }[] = [];
+
+  mutateQueue((q) => {
+    for (const r of results) {
+      const found = atsOf(r.url, r.pack);
+      if (!found) continue;
+      if (q.entries.some((e) => e.job.id === found.job.id)) continue;
+      const e = entryFor(found.job, null, null);
+      e.status = "queued";
+      e.statusReason = "found by search dork; awaiting rating";
+      q.entries.push(e);
+      added.queued++;
+      if (found.ats === "greenhouse" || found.ats === "lever" || found.ats === "ashby") {
+        boards.push({ ats: found.ats, slug: found.slug, company: found.job.company, region: found.region });
+      }
+    }
+    return q;
+  }, opts.queue);
+
+  if (boards.length) {
+    withStore(() => {
+      let target = TargetFile.parse({});
+      if (opts.targets && existsSync(opts.targets)) {
+        try { target = TargetFile.parse(JSON.parse(readFileSync(opts.targets, "utf8"))); } catch { target = TargetFile.parse({}); }
+      }
+      for (const b of boards) {
+        if (target.boards.some((x) => x.slug.toLowerCase() === b.slug.toLowerCase())) continue;
+        target.boards.push(b);
+        added.slugs++;
+      }
+      if (opts.targets) writeAtomic(opts.targets, JSON.stringify(target, null, 2));
+    });
+  }
+
+  const leads = results.filter((r) => /linkedin\.com\/(posts|in)\/|x\.com\/[^/]+\/status\//i.test(r.url));
+  mutateOutreach((list) => {
+    for (const r of leads) {
+      const company = companyOf(r.title, "Web lead");
+      const existing = list.entries.find((e) => `${e.company} ${e.domain}`.toLowerCase().includes(company.toLowerCase()) && company !== "Web lead");
+      if (/linkedin\.com\/in\//i.test(r.url)) {
+        const person = personOf(r.url, r.snippet);
+        if (existing) {
+          if (!existing.people.some((p) => p.profileUrl === person.profileUrl)) { existing.people.push(person); added.people++; }
+          continue;
+        }
+      }
+      const id = `dork:${createHash("sha1").update(r.url).digest("hex").slice(0, 12)}`;
+      if (list.entries.some((e) => e.id === id)) continue;
+      const entry: OutreachEntry = XOutreachFile.parse({ version: 1, entries: [{
+        id, tweetUrl: r.url, founderHandle: /^@?([\w-]+)/.exec(new URL(r.url).pathname.split("/")[1] ?? "")?.[1] ?? company,
+        company, sourceKind: "dork_post", roleSummary: r.snippet.slice(0, 400),
+        ...(/linkedin\.com\/in\//i.test(r.url) ? { people: [personOf(r.url, r.snippet)] } : {}),
+        status: "new", discoveredAt: at, updatedAt: at,
+      }] }).entries[0]!;
+      if (/linkedin\.com\/in\//i.test(r.url)) added.people++;
+      list.entries.push(entry);
+      added.leads++;
+    }
+    return list.entries;
+  }, opts.outreach);
+  saveOutreachCsv(loadOutreach(opts.outreach).entries, opts.outreachCsv);
+
+  return added;
+}
+
+/** Search and route one pack in one call. */
+export async function runDorkPack(pack: DorkPackName, opts: { provider?: SearchProvider; after?: string; fetcher?: Fetcher; usageFile?: string; now?: Date; ingest?: IngestOptions } = {}) {
+  const results = await searchPack(pack, opts);
+  return { results, routed: ingestDorks(results, opts.ingest ?? {}) };
+}
