@@ -59,20 +59,13 @@ export const FIT_QUESTIONS: Questions = {
   }),
   is_unpaid: noul("Does the posting say the role is unpaid, volunteer, or for academic credit only?"),
   needs_advanced_degree: noul("Does the posting require (not merely prefer) a Master's degree or PhD?"),
-  work_auth: choice("What does the posting require for work authorization?", {
-    canada_ok: "Canadian work authorization is enough, or the role is in Canada with no restriction stated",
-    india_ok: "Indian work authorization is enough, or the role is in India with no restriction stated",
-    us_sponsors: "The role is in the United States and the posting says sponsorship is available or possible",
-    us_no_sponsorship: "The role is in the United States and the posting says no sponsorship, or must be authorized without sponsorship",
-    us_citizenship_required: "US citizenship, a security clearance, or ITAR eligibility is required",
-    eu_or_uk_only: "The role is limited to candidates already authorized in the EU or the United Kingdom",
-    apac_remote: "Remote and open to candidates in India or elsewhere in APAC",
-    remote_global: "Remote and open to candidates in any country",
-    unclear: "Not stated and not inferable",
+  requires_non_india_office: noul("Does this role require the person to work from an office outside India, with no India office option? Treat hybrid or on-site in India as false, and hybrid or on-site in the US, EU, UK or Canada as true.", {
+    true: "The role requires an office outside India, or a hybrid/on-site schedule outside India, and India is not offered as an option",
+    false: "The role is remote, India is one of the office options, or the office is inside India",
   }),
-  remote_region_eligible: noul("Is this role open to a candidate in one of the places the candidate named, or to remote applicants from those places? Treat US-only, EU-only and UK-only remote as false.", {
-    true: "The location or remote rule includes India, an APAC place the candidate named, or the world",
-    false: "The role or its remote restriction is limited to a region the candidate did not name, such as the US, EU or UK only",
+  india_resident_eligible: noul("Can a candidate residing in India apply to this role, including work authorization and remote-region rules? Treat US-only, EU-only and UK-only roles as false.", {
+    true: "A candidate resident in India is eligible, including India on-site, India remote and worldwide or APAC remote",
+    false: "The role is limited to another country or requires authorization a person resident in India does not have",
   }),
   term: choice("Which term or start does this posting target?", termCriteria(4, new Date().getUTCFullYear() + 1)),
   graduation_excluded: noul("Does the posting require a graduation date or year of study the candidate does not meet?"),
@@ -124,6 +117,7 @@ export function buildFitState(job: Job, profile: Profile, now = new Date()): Rec
       graduation: profile.education[0] ? `${monthName(profile.education[0].gradMonth)} ${profile.education[0].gradYear}` : "not given",
       citizenship: profile.workAuthorization.citizenships,
       authorized_to_work_in: profile.workAuthorization.authorizedCountries,
+      residence_country: profile.address.country,
       // Only when the profile lists any, so the ratings cached for every other profile stay valid.
       ...(sponsorshipLater(profile).length ? { authorized_now_but_needs_sponsorship_later_in: sponsorshipLater(profile) } : {}),
       preferred_locations: profile.preferences.preferredLocations,
@@ -140,8 +134,8 @@ export function buildFitState(job: Job, profile: Profile, now = new Date()): Rec
 export function ratingKey(job: Job, profile: Profile): string {
   const state = buildFitState(job, profile, new Date(0)) as { job: Record<string, unknown>; candidate: unknown };
   const { posted_days_ago: _age, ...posting } = state.job;
-  // Version bumped when the India/APAC region question was added: older ratings lack that answer.
-  return hashOf({ version: 2, id: job.id, posting, candidate: state.candidate, questions: fitQuestions(profile) });
+  // Version 3: the two atomic India geo questions replace work_auth and remote_region_eligible.
+  return hashOf({ version: 3, id: job.id, posting, candidate: state.candidate, questions: fitQuestions(profile) });
 }
 
 /** Rates a posting. With a cache, an unchanged posting gets the answers JEV gave before, and the score is worked out afresh for today. */
@@ -170,17 +164,15 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   const codeTier = locationTier(job.locations);
   const tier: LocationTier = codeTier !== "unclear" ? codeTier : ((c("location_tier")?.choice as LocationTier | undefined) ?? "unclear");
 
-  const regionAnswer = a("remote_region_eligible");
+  const regionAnswer = a("india_resident_eligible");
   let skipReason: string | null = null;
-  if (["is_software_role", "level", "work_auth"].some(refused)) skipReason = "the decision model refused a core judgement";
+  if (["is_software_role", "level", "requires_non_india_office", "india_resident_eligible"].some(refused)) skipReason = "the decision model refused a geo or core judgement";
   else if (n("is_software_role") < 0.5) skipReason = "not a software role";
   else if (c("level")?.choice === "experienced" && (c("level")?.confidence ?? 0) >= 0.6) skipReason = "requires professional experience";
   else if (n("is_unpaid") > 0.7) skipReason = "unpaid";
   else if (n("needs_advanced_degree") > 0.7) skipReason = "advanced degree required";
-  else if (c("work_auth")?.choice === "us_no_sponsorship" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.authorized) skipReason = "US role, no sponsorship";
-  else if (c("work_auth")?.choice === "us_citizenship_required" && (c("work_auth")?.confidence ?? 0) >= 0.5 && !us.citizen) skipReason = "US citizenship or clearance required";
-  else if (c("work_auth")?.choice === "eu_or_uk_only" && (c("work_auth")?.confidence ?? 0) >= 0.5) skipReason = "EU or UK only";
-  else if (regionAnswer?.type === "noul" && regionAnswer.noul < 0.5) skipReason = "the role is not open to your region";
+  else if (n("requires_non_india_office") > 0.5) skipReason = "role requires an office outside India";
+  else if (regionAnswer?.type === "noul" && regionAnswer.noul < 0.5) skipReason = "the role is not open to a candidate resident in India";
   else if (job.ats === "other" && n("needs_account") > 0.9) skipReason = "needs an account to apply";
   else if (n("requires_references") > 0.85) skipReason = "references required";
   else if (levelRefusedByTitle(job.title, wants)) skipReason = levelRefusedByTitle(job.title, wants);
@@ -215,8 +207,8 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   const gradExcluded = n("graduation_excluded") > 0.7;
   const scoreValue = Math.round(base * placeMultiplier(job, tier, wants) * recency * (gradExcluded ? GRADUATION_MISMATCH_MULTIPLIER : 1) * 1000) / 1000;
 
-  if (c("work_auth")?.choice === "us_sponsors" && !us.authorized) reasons.push("US role, sponsorship offered");
-  if (c("work_auth")?.choice === "unclear" && tier === "us" && !us.authorized) reasons.push("US role, sponsorship not stated");
+  if (n("india_resident_eligible") < 0.75 && n("india_resident_eligible") >= 0.5) reasons.push("work authorization or region unclear");
+  if (tier === "us" && !us.authorized) reasons.push("US role, sponsorship not stated");
   if (gradExcluded) reasons.push("asks for a different graduation date");
   if (n("returning_student_required") > 0.6) reasons.push("may require returning to school after the term");
   if (n("interview_practical") > 0.6) reasons.push("practical interview process");

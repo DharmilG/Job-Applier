@@ -17,6 +17,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { PATHS } from "../config.js";
 import { postingKey } from "../jobs/normalize.js";
+import type { NoulAnswer } from "../jev/types.js";
 import type { QueueEntry, QueueStatus } from "../jobs/queue.js";
 import { withStore, writeAtomic } from "../util/store.js";
 
@@ -283,15 +284,13 @@ export function statusKeyOf(label: string): QueueStatus | null {
 }
 
 function workAuthLabel(e: QueueEntry): string {
-  const a = e.fit?.answers.work_auth as { choice?: string } | undefined;
-  switch (a?.choice) {
-    case "canada_ok": return "Canada. No visa needed.";
-    case "us_sponsors": return "US. Sponsorship offered.";
-    case "us_no_sponsorship": return "US. No sponsorship.";
-    case "us_citizenship_required": return "US citizenship required.";
-    case "remote_global": return "Remote, any country.";
-    default: return e.fit ? "Not stated." : "";
-  }
+  if (!e.fit) return "";
+  const office = (e.fit.answers.requires_non_india_office as NoulAnswer | undefined)?.noul ?? 0;
+  const eligible = (e.fit.answers.india_resident_eligible as NoulAnswer | undefined)?.noul ?? 0;
+  if (office > 0.5) return "Office outside India required.";
+  if (eligible >= 0.8) return "India resident eligible.";
+  if (eligible >= 0.5) return "Work authorization unclear.";
+  return "Not open to India.";
 }
 
 function termLabel(e: QueueEntry): string {

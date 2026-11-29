@@ -7,7 +7,7 @@ import type { QueueEntry } from "../src/jobs/queue.js";
 
 const entry = (over: Partial<QueueEntry> = {}): QueueEntry => ({
   job: { id: "abc", source: "simplify-internships", company: "Acme", title: "SWE Intern", url: "https://x/1", ats: "greenhouse", locations: ["Toronto, ON"], postedAt: "2026-10-01", terms: ["Summer 2027"], sponsorship: "unknown", degrees: [], category: null },
-  fit: { score: 0.61, decision: "apply", skipReason: null, reasons: ["stack strong"], components: {}, locationTier: "canada", answers: { work_auth: { type: "choice", choice: "canada_ok", probabilities: {}, confidence: 0.9 }, term: { type: "choice", choice: "summer", probabilities: {}, confidence: 1 }, level: { type: "choice", choice: "internship", probabilities: {}, confidence: 1 } } },
+  fit: { score: 0.61, decision: "apply", skipReason: null, reasons: ["stack strong"], components: {}, locationTier: "canada", answers: { requires_non_india_office: { type: "noul", noul: 0.02 }, india_resident_eligible: { type: "noul", noul: 0.95 }, term: { type: "choice", choice: "summer", probabilities: {}, confidence: 1 }, level: { type: "choice", choice: "internship", probabilities: {}, confidence: 1 } } },
   preFilterReason: null, status: "queued", statusReason: null, attempts: 0, discoveredAt: "2026-10-02T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z", appliedAt: null, notes: null, waitingFor: null, answers: [], replies: [], response: null, ...over,
 });
 
@@ -23,7 +23,7 @@ describe("csv", () => {
   });
   it("upserts by job link and preserves hand-filled columns", () => {
     let rows = upsertEntry([], entry());
-    expect(rows[0]).toMatchObject({ Company: "Acme", "App. Status": "Queued", "Fit Score": "0.610", "Visa / Work Auth": "Canada. No visa needed.", Term: "Summer 2027" });
+    expect(rows[0]).toMatchObject({ Company: "Acme", "App. Status": "Queued", "Fit Score": "0.610", "Visa / Work Auth": "India resident eligible.", Term: "Summer 2027" });
     rows[0]!["Contact #1 (Name / Role / LinkedIn)"] = "Jane / Recruiter / url";
     rows = upsertEntry(rows, entry({ status: "applied", appliedAt: "2026-10-02T15:00:00Z" }), { "Why You're a Fit": "fits" });
     expect(rows).toHaveLength(1);

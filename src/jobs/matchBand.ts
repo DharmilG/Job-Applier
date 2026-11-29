@@ -9,7 +9,7 @@ export type MatchBand = "exact" | "partial" | "none";
 export function bandOf(fit: FitResult | null | undefined): MatchBand {
   if (!fit || fit.decision !== "apply" || fit.skipReason) return "none";
   const stack = fit.components.stackMatch ?? 0;
-  const region = (fit.answers.remote_region_eligible as NoulAnswer | undefined)?.noul ?? 0;
+  const region = (fit.answers.india_resident_eligible as NoulAnswer | undefined)?.noul ?? 0;
   if (fit.score >= MATCH.exact && stack * 4 >= MATCH.minStack && region >= MATCH.minRemoteRegion) return "exact";
   if (fit.score >= MATCH.partial) return "partial";
   return "none";
@@ -20,7 +20,7 @@ export function partialReason(fit: FitResult | null | undefined): string {
   if (!fit) return "partial match: no rating";
   const gaps: string[] = [];
   if ((fit.components.stackMatch ?? 0) * 4 < MATCH.minStack) gaps.push(`stack ${(fit.components.stackMatch ?? 0) * 4}/4`);
-  const region = (fit.answers.remote_region_eligible as NoulAnswer | undefined)?.noul;
+  const region = (fit.answers.india_resident_eligible as NoulAnswer | undefined)?.noul;
   if (region !== undefined && region < MATCH.minRemoteRegion) gaps.push("region eligibility");
   const missing = fit.reasons.filter((r) => /missing|not stated|unknown/i.test(r)).slice(0, 2);
   gaps.push(...missing);

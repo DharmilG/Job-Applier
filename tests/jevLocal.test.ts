@@ -97,7 +97,8 @@ describe("a refusal inside a batch", () => {
     const answers: Record<string, Answer> = {
       is_software_role: { type: "noul", noul: 0.9 },
       level: { type: "refusal" },
-      work_auth: { type: "choice", choice: "remote_global", probabilities: {}, confidence: 0.9 },
+      requires_non_india_office: { type: "noul", noul: 0.02 },
+      india_resident_eligible: { type: "noul", noul: 0.95 },
       term: { type: "choice", choice: "other", probabilities: {}, confidence: 0.9 },
       stack_match: { type: "score", score: 2, legend: {}, probabilities: {}, confidence: 0.8 },
       experience_match: { type: "score", score: 2, legend: {}, probabilities: {}, confidence: 0.8 },

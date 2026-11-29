@@ -16,7 +16,7 @@ function fit(score: number, stack: number, region: number): FitResult {
     score, decision: "apply", skipReason: null, reasons: [],
     components: { stackMatch: stack / 4, experienceMatch: 1, callbackLikelihood: 1, levelFit: 1, termFit: 1, interviewPractical: 1 },
     locationTier: "international",
-    answers: { remote_region_eligible: { type: "noul", noul: region } },
+    answers: { india_resident_eligible: { type: "noul", noul: region } },
   };
 }
 

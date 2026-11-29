@@ -73,7 +73,8 @@ function answers(over: Record<string, Partial<Answer>> = {}): Record<string, Ans
     level: { type: "choice", choice: "internship", probabilities: { internship: 1 }, confidence: 1 },
     is_unpaid: { type: "noul", noul: 0.02 },
     needs_advanced_degree: { type: "noul", noul: 0.02 },
-    work_auth: { type: "choice", choice: "canada_ok", probabilities: { canada_ok: 1 }, confidence: 1 },
+    requires_non_india_office: { type: "noul", noul: 0.02 },
+    india_resident_eligible: { type: "noul", noul: 0.98 },
     term: { type: "choice", choice: "summer", probabilities: { summer: 1 }, confidence: 1 },
     graduation_excluded: { type: "noul", noul: 0.05 },
     returning_student_required: { type: "noul", noul: 0.2 },
@@ -99,22 +100,21 @@ describe("scoreFromAnswers", () => {
     expect(fit.score).toBeGreaterThan(DISCOVER.applyThreshold);
     expect(fit.locationTier).toBe("canada");
   });
-  it("ranks Vancouver above the same job in the US, and fresh above stale", () => {
+  it("ranks Vancouver above a stale posting and skips a role not open to an India resident", () => {
     const van = scoreFromAnswers(job({ locations: ["Vancouver, BC"] }), answers(), now).score;
-    const us = scoreFromAnswers(job({ locations: ["Austin, TX"] }), answers({ work_auth: { choice: "us_sponsors" } }), now).score;
     const stale = scoreFromAnswers(job({ locations: ["Vancouver, BC"], postedAt: "2026-09-19" }), answers(), now).score;
-    expect(van).toBeGreaterThan(us);
     expect(van).toBeGreaterThan(stale);
+    expect(scoreFromAnswers(job({ locations: ["Austin, TX"] }), answers({ india_resident_eligible: { noul: 0.2 } }), now).skipReason).toMatch(/resident in India/);
   });
   it("skips on the hard rules regardless of score", () => {
     expect(scoreFromAnswers(job(), answers({ is_software_role: { noul: 0.2 } }), now).skipReason).toBe("not a software role");
     expect(scoreFromAnswers(job(), answers({ level: { choice: "experienced", confidence: 0.9 } }), now).skipReason).toMatch(/experience/);
     expect(scoreFromAnswers(job(), answers({ is_unpaid: { noul: 0.9 } }), now).skipReason).toBe("unpaid");
     expect(scoreFromAnswers(job(), answers({ needs_advanced_degree: { noul: 0.9 } }), now).skipReason).toMatch(/degree/);
-    expect(scoreFromAnswers(job({ locations: ["SF"] }), answers({ work_auth: { choice: "us_no_sponsorship", confidence: 0.8 } }), now).skipReason).toMatch(/no sponsorship/);
-    expect(scoreFromAnswers(job({ locations: ["SF"] }), answers({ work_auth: { choice: "us_citizenship_required", confidence: 0.8 } }), now).skipReason).toMatch(/citizenship/);
-    expect(scoreFromAnswers(job({ locations: ["SF"] }), answers({ work_auth: { choice: "us_no_sponsorship", confidence: 0.8 } }), now, { authorized: true, citizen: false }).skipReason).toBeNull();
-    expect(scoreFromAnswers(job({ locations: ["SF"] }), answers({ work_auth: { choice: "us_citizenship_required", confidence: 0.8 } }), now, { authorized: true, citizen: true }).skipReason).toBeNull();
+    expect(scoreFromAnswers(job({ locations: ["SF"] }), answers({ requires_non_india_office: { noul: 0.9 } }), now).skipReason).toMatch(/outside India/);
+    expect(scoreFromAnswers(job(), answers({ india_resident_eligible: { noul: 0.2 } }), now).skipReason).toMatch(/resident in India/);
+    expect(scoreFromAnswers(job(), answers({ requires_non_india_office: { type: "refusal" } }), now).skipReason).toMatch(/refused/);
+    expect(scoreFromAnswers(job(), answers({ india_resident_eligible: { type: "refusal" } }), now).skipReason).toMatch(/refused/);
     expect(scoreFromAnswers(job(), answers({ requires_references: { noul: 0.95 } }), now).skipReason).toMatch(/references/);
   });
   it("only trusts the account signal when the ATS is unknown", () => {
@@ -166,11 +166,11 @@ describe("usStatus", () => {
     expect(usStatus(wa(["United States"], ["India"]))).toEqual({ authorized: true, citizen: false });
     expect(usStatus(wa(["USA", "Canada"], ["U.S."]))).toEqual({ authorized: true, citizen: true });
   });
-  it("counts a candidate who needs sponsorship later as not authorized without it, so the rating still skips a refusal", () => {
+  it("counts a candidate who needs sponsorship later as not authorized without it", () => {
     const later = { workAuthorization: { ...wa(["Canada"], ["Canada"]).workAuthorization, authorizedWithSponsorshipLater: ["U.S."] } };
     expect(usStatus(later)).toEqual({ authorized: false, citizen: false });
-    const refuses = answers({ work_auth: { choice: "us_no_sponsorship", confidence: 0.8 } });
-    expect(scoreFromAnswers(job({ locations: ["SF"] }), refuses, new Date("2026-11-01"), usStatus(later)).skipReason).toMatch(/no sponsorship/);
+    const notEligible = answers({ india_resident_eligible: { noul: 0.2 } });
+    expect(scoreFromAnswers(job({ locations: ["SF"] }), notEligible, new Date("2026-11-01"), usStatus(later)).skipReason).toMatch(/resident in India/);
   });
 });
 
