@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "companies": [
+    {
+      "domain": "examplelabs.invalid",
+      "company": "Example Labs",
+      "expectedEmails": ["founder@examplelabs.invalid", "careers@examplelabs.invalid"],
+      "expectedRoleKinds": ["founder", "hiring"]
+    },
+    {
+      "domain": "acme.example",
+      "company": "Acme Engineering",
+      "expectedEmails": ["hr@acme.example"],
+      "expectedRoleKinds": ["hr"]
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { z } from "zod";
 import { PATHS } from "../config.js";
 import { XOutreachFile, type OutreachEntry } from "../sources/xSchema.js";
+import { loadEmailEvalRuns, type EmailEvalSummary } from "../analytics/emailEval.js";
 import { withStore } from "../util/store.js";
 
 const DiscoverStat = z.object({ at: z.string(), collected: z.number(), preFiltered: z.number(), geoDropped: z.number(), rated: z.number(), queued: z.number(), jevCalls: z.number() });
@@ -70,13 +71,14 @@ export function outreachQuality(entries: OutreachEntry[]): OutreachQuality {
 }
 
 /** Summary of local records for the compact dashboard sub-tab. */
-export function loadAnalytics(files: { stats?: string; feedback?: string; usage?: string; xEval?: string; outreach?: string } = {}): {
+export function loadAnalytics(files: { stats?: string; feedback?: string; usage?: string; xEval?: string; outreach?: string; emailEval?: string } = {}): {
   runs: DiscoverStat[];
   feedback: FeedbackRecord[];
   latency: { p50: number; p95: number; max: number; samples: number };
   cacheHitRate: number;
   xPrecision: { total: number; humans: number };
   outreach: OutreachQuality;
+  emailEval: EmailEvalSummary | null;
 } {
   const runs = z.array(DiscoverStat).parse(readLines(files.stats ?? PATHS.discoverStats).filter((v) => DiscoverStat.safeParse(v).success));
   const feedback = z.array(FeedbackSchema).parse(readLines(files.feedback ?? PATHS.feedback).filter((v) => FeedbackSchema.safeParse(v).success));
@@ -93,5 +95,6 @@ export function loadAnalytics(files: { stats?: string; feedback?: string; usage?
     cacheHitRate: runs.length ? Math.max(0, 1 - runs.reduce((n, r) => n + r.jevCalls, 0) / Math.max(1, runs.reduce((n, r) => n + r.rated, 0))) : 0,
     xPrecision: { total: xLines.length, humans },
     outreach: outreachQuality(leads?.success ? leads.data.entries : []),
+    emailEval: loadEmailEvalRuns(files.emailEval).at(-1) ?? null,
   };
 }

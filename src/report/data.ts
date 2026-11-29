@@ -19,7 +19,11 @@ export type ReportRow = ReturnType<typeof toRecord> & { takehome_link: string; s
 
 export type OutreachView = {
   id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
-  email: string; dmMethod: string; contacts: { email: string; roleKind: string; sourceUrl: string }[];
+  email: string; dmMethod: string;
+  contacts: {
+    email: string; roleKind: string; sourceUrl: string;
+    discoveredVia?: string; evidenceSource?: string; confidence?: number; mxStatus?: string;
+  }[];
   people: { name: string; title: string; profileUrl: string; platform: string; roleKind: string }[];
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
@@ -76,7 +80,13 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       id: e.id, tweetUrl: safeUrl(e.tweetUrl), founderHandle: e.founderHandle.replace(/^@/, ""),
       company: e.company ?? "", domain: e.domain ?? "", sourceKind: e.sourceKind,
       email: e.email ?? "", dmMethod: e.dmMethod ?? "",
-      contacts: e.contacts.map((c) => ({ email: c.email, roleKind: c.roleKind, sourceUrl: c.sourceUrl })),
+      contacts: e.contacts.map((c) => ({
+        email: c.email, roleKind: c.roleKind, sourceUrl: c.sourceUrl,
+        ...(c.discoveredVia ? { discoveredVia: c.discoveredVia } : {}),
+        ...(c.evidenceSource ? { evidenceSource: c.evidenceSource } : {}),
+        ...(c.confidence !== undefined ? { confidence: c.confidence } : {}),
+        ...(c.mxStatus ? { mxStatus: c.mxStatus } : {}),
+      })),
       people: e.people.map((p) => ({ name: p.name, title: p.title ?? "", profileUrl: p.profileUrl, platform: p.platform, roleKind: p.roleKind })),
       atsLinks: e.atsLinks,
       researchBrief: e.researchBrief ? `${e.researchBrief.companySummary} ${e.researchBrief.productNotes}`.trim().slice(0, 400) : "",

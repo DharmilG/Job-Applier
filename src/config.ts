@@ -86,6 +86,10 @@ export const PATHS = {
   discoverStats: path.join(ROOT, "data", "runs", "discover-stats.jsonl"),
   feedback: path.join(ROOT, "data", "runs", "feedback.jsonl"),
   mxCache: path.join(ROOT, "data", "cache", "mx.json"),
+  /** Sanitized email-discovery gold set (the local, real-address file is git-ignored). */
+  emailEvalSet: path.join(ROOT, "data", "email-eval-set.json"),
+  emailEvalSetExample: path.join(ROOT, "data", "email-eval-set.example.json"),
+  emailEvalRuns: path.join(ROOT, "data", "runs", "email-eval.jsonl"),
   outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),

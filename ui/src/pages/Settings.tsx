@@ -152,6 +152,18 @@ export default function SettingsPage() {
               </table>
             </CardContent>
           </Card>
+          <Card>
+            <CardHeader><CardTitle>Email Discovery Eval</CardTitle></CardHeader>
+            <CardContent>
+              <div className="grid gap-x-4 sm:grid-cols-3">
+                <Field label="Email coverage" value={`${Math.round((analytics?.emailEval?.domainCoverage ?? 0) * 100)}%`} tone="good" />
+                <Field label="Direct-person" value={`${Math.round((analytics?.emailEval?.directPersonRate ?? 0) * 100)}%`} tone="dark" />
+                <Field label="Gold recall / precision" value={`${Math.round((analytics?.emailEval?.recall ?? 0) * 100)}% / ${Math.round((analytics?.emailEval?.precision ?? 0) * 100)}%`} tone="slate" />
+              </div>
+              <div className="mt-2 text-[10px] text-muted">Layer breakdown: {Object.entries(analytics?.emailEval?.layerLift ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ") || "no eval run yet"}</div>
+              <div className="mt-2 font-mono text-[10px] text-muted">npx jev eval --emails</div>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
     </div>

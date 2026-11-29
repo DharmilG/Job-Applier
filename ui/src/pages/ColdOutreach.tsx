@@ -27,6 +27,13 @@ function TinyBadge({ label, tone }: { label: string; tone: Tone }) {
   return <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-soft"><StatusDot tone={tone} />{label}</span>;
 }
 
+const VIA_LABEL: Record<string, string> = {
+  html: "html", cloudflare_cfemail: "cf-decoded", json_ld: "json-ld", obfuscated_text: "obfuscated",
+  github_public: "github", serper_domain_dork: "dork", sitemap_subdomain: "sitemap", hunter_api: "hunter", snov_api: "snov",
+};
+const viaLabel = (via?: string) => VIA_LABEL[via ?? "html"] ?? "html";
+
+
 export default function ColdOutreach() {
   const { outreach, watchlist, profile, refresh } = useDashboard();
   const { notify } = useToast();
@@ -172,7 +179,7 @@ export default function ColdOutreach() {
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  {l.contacts.map((c) => <span key={c.email} className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px]">{c.roleKind}: {c.email}</span>)}
+                  {l.contacts.map((c) => <span key={c.email} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-soft"><StatusDot tone={c.mxStatus === "invalid" ? "warn" : c.mxStatus === "valid" ? "good" : "slate"} />{viaLabel(c.discoveredVia)} · {c.roleKind}: {c.email}</span>)}
                   {l.people.map((p) => <ExternalLink key={p.profileUrl} href={p.profileUrl} className="rounded-full border border-hairline px-2 py-0.5 text-[10px]">{p.platform} · {p.name}</ExternalLink>)}
                   {l.atsLinks.map((link) => <span key={link} className="inline-flex items-center gap-1 rounded-full border border-hairline px-2 py-0.5 text-[10px]"><ExternalLink href={link}>ATS board</ExternalLink><button onClick={() => void run("/api/jobs/add", { url: link }, "Board queued")} className="underline">queue</button></span>)}
                 </div>
@@ -199,7 +206,7 @@ export default function ColdOutreach() {
                 <div className="section-label mb-1">Research brief</div>
                 <p className="whitespace-pre-wrap rounded-md border border-hairline bg-surface p-3 text-xs text-soft">{selected.researchBrief || "No brief yet. Run Research refresh or add this startup again."}</p>
                 <div className="section-label mb-1 mt-4">Contacts</div>
-                {selected.contacts.map((c) => <div key={c.email} className="border-b border-hairline py-1 text-[11px]">{c.email} · {c.roleKind}</div>)}
+                {selected.contacts.map((c) => <div key={c.email} className="flex flex-wrap items-center gap-2 border-b border-hairline py-1 text-[11px]"><StatusDot tone={c.mxStatus === "invalid" ? "warn" : c.mxStatus === "valid" ? "good" : "slate"} /><span className="rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">{viaLabel(c.discoveredVia)}</span><span>{c.email} · {c.roleKind}</span></div>)}
                 <div className="section-label mb-1 mt-4">Referral profiles</div>
                 {selected.people.map((p) => <div key={p.profileUrl} className="flex flex-wrap items-center gap-2 border-b border-hairline py-1 text-[11px]"><span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted">{p.roleKind === "founder" ? "Founder" : p.roleKind === "hr" ? "Recruiter" : p.roleKind === "engineering" ? "Engineering Manager" : "Other"}</span><ExternalLink href={p.profileUrl}>{p.platform} ↗ · {p.name}</ExternalLink></div>)}
                 <div className="mt-3 flex flex-wrap gap-2">

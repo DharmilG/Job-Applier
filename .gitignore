@@ -29,6 +29,7 @@ data/writer-inbox.json
 data/gpu-slot.json
 data/runs/chrome.pid
 data/*.local.json
+data/email-eval-set.json
 applications/outreach.csv
 
 # node

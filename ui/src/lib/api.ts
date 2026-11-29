@@ -92,12 +92,20 @@ export type Analytics = {
     topRejections: { reason: string; count: number }[];
     bySource: Record<string, { total: number; replies: number; bounced: number; replyRate: number; bounceRate: number }>;
   };
+  emailEval: {
+    at: string; companies: number; domainCoverage: number; directPersonRate: number;
+    recall: number; precision: number; layerLift: Record<string, number>;
+    details: { domain: string; found: number; expected: number; missed: string[]; falsePositives: string[] }[];
+  } | null;
 };
 
 export type OutreachView = {
   id: string; tweetUrl: string; founderHandle: string; company: string; domain: string; sourceKind: string;
   email: string; dmMethod: string;
-  contacts: { email: string; roleKind: string; sourceUrl: string }[];
+  contacts: {
+    email: string; roleKind: string; sourceUrl: string;
+    discoveredVia?: string; evidenceSource?: string; confidence?: number; mxStatus?: string;
+  }[];
   people: { name: string; title: string; profileUrl: string; platform: string; roleKind: string }[];
   atsLinks: string[];
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;

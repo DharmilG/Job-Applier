@@ -34,12 +34,18 @@ export type XWatchlistFile = z.infer<typeof XWatchlistFile>;
 export const OUTREACH_STATUSES = ["new", "emailed", "dmed", "replied", "interview", "ignored", "bounced"] as const;
 
 export const ROLE_KINDS = ["founder", "hr", "hiring", "engineering", "general"] as const;
+export const DISCOVERY_VIA = ["html", "cloudflare_cfemail", "json_ld", "obfuscated_text", "github_public", "serper_domain_dork", "sitemap_subdomain", "hunter_api", "snov_api"] as const;
 export const PublicContact = z.object({
   email: z.string().email(),
   roleKind: z.enum(ROLE_KINDS),
   name: z.string().optional(),
   sourceUrl: z.string(),
   foundAt: z.string(),
+  /** The exact layer and evidence that produced this address; never a synthesized guess. */
+  discoveredVia: z.enum(DISCOVERY_VIA).optional(),
+  evidenceSource: z.string().optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  mxStatus: z.enum(["valid", "invalid", "unchecked"]).optional(),
 });
 export type PublicContact = z.infer<typeof PublicContact>;
 

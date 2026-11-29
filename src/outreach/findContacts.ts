@@ -1,8 +1,13 @@
-/** Public, non-auth contact and people discovery from a company's own website. Every string is data. */
+/** Public contact discovery as a layered waterfall. Every address carries exact evidence; none is guessed. */
 import { z } from "zod";
 import { OUTREACH } from "../config.js";
 import { getText } from "../util/http.js";
 import { PublicContact, PublicPerson } from "../sources/xSchema.js";
+import { searchQuery } from "../sources/searchDorks.js";
+import { extractDeepEmails, extractSitemapUrls, isDecisionMaker, roleKindFor } from "./deepContacts.js";
+import { discoverGithubContacts, githubOrgFromHtml } from "./githubContacts.js";
+import { hunterEmails, snovEmails } from "./paidEmailApis.js";
+import { checkMx, type MxResolver } from "./verify.js";
 
 export const ContactScan = z.object({
   domain: z.string().min(1),
@@ -32,12 +37,7 @@ export function splitDomains(input: string): string[] {
 }
 
 function roleKind(email: string): z.infer<typeof PublicContact>["roleKind"] {
-  const local = email.split("@")[0]?.toLowerCase() ?? "";
-  if (/founder|ceo|owner/.test(local)) return "founder";
-  if (/hr|people|recruit|talent/.test(local)) return "hr";
-  if (/career|job|hiring|apply/.test(local)) return "hiring";
-  if (/engineer|dev|tech/.test(local)) return "engineering";
-  return "general";
+  return roleKindFor(email);
 }
 
 /** A public email only. Asset names and mailbox aliases are never treated as contacts. */
@@ -48,7 +48,10 @@ export function extractEmails(html: string, sourceUrl: string, foundAt: string):
     if (EXCLUDED.test(email.split("@")[0] ?? "") || ASSET.test(email)) continue;
     found.add(email);
   }
-  return [...found].map((email) => ({ email, roleKind: roleKind(email), sourceUrl, foundAt }));
+  return [...found].map((email) => PublicContact.parse({
+    email, roleKind: roleKind(email), sourceUrl, foundAt,
+    discoveredVia: "html", evidenceSource: "html:body", confidence: 0.6, mxStatus: "unchecked",
+  }));
 }
 
 function platformOf(url: string): z.infer<typeof PublicPerson>["platform"] | null {
@@ -96,28 +99,120 @@ export function extractAtsLinks(html: string): string[] {
   return [...new Set(html.match(ATS) ?? [])].map((u) => u.replace(/&amp;/g, "&").replace(/["'<>]+$/, ""));
 }
 
+/** The single capped public dork used only when cheaper layers found no decision maker. */
+export function domainEmailQuery(domain: string): string {
+  return `"@${domain}" ("founder" OR "CTO" OR "careers" OR "hiring" OR "talent" OR "HR" OR "apply") -"users.noreply.github.com"`;
+}
+
+export type DeepDiscoveryDeps = {
+  getText?: (url: string, opts?: { cacheMs?: number }) => Promise<string>;
+  getJson?: (url: string, headers: Record<string, string>) => Promise<unknown>;
+  search?: (query: string) => Promise<{ url: string; title: string; snippet: string }[]>;
+  resolver?: MxResolver;
+  mxCache?: string;
+  githubToken?: string;
+  hunterKey?: string;
+  snovKey?: string;
+  usageFile?: string;
+};
+
 /** Fetches public pages through the cached HTTP helper; a failed page is skipped, never guessed. */
-export async function findContacts(input: string | string[], now = () => new Date()): Promise<ContactScan[]> {
+export async function findContacts(input: string | string[], now = () => new Date(), deps: DeepDiscoveryDeps = {}): Promise<ContactScan[]> {
   const domains = typeof input === "string" ? splitDomains(input) : input.map(normalizeDomain).slice(0, OUTREACH.maxDomainsPerRun);
   const foundAt = now().toISOString();
+  const get = deps.getText ?? ((url: string) => getText(url, { cacheMs: OUTREACH.pageCacheMs }));
   const out: ContactScan[] = [];
   for (const domain of domains) {
-    const emails = new Map<string, z.infer<typeof PublicContact>>();
-    const people = new Map<string, z.infer<typeof PublicPerson>>();
+    const emails = new Map<string, PublicContact>();
+    const people = new Map<string, PublicPerson>();
     const ats = new Set<string>();
     const pages: string[] = [];
-    for (const page of OUTREACH.pages) {
-      const url = `https://${domain}${page}`;
+    let siteHtml = "";
+    const add = (list: PublicContact[]): void => {
+      for (const c of list) {
+        const prior = emails.get(c.email);
+        if (!prior || (c.confidence ?? 0) > (prior.confidence ?? 0)) emails.set(c.email, c);
+      }
+    };
+    const fetchPage = async (url: string): Promise<void> => {
       try {
-        const html = await getText(url, { cacheMs: OUTREACH.pageCacheMs });
+        const html = await get(url, { cacheMs: OUTREACH.pageCacheMs });
         pages.push(url);
-        for (const c of extractEmails(html, url, foundAt)) emails.set(c.email, c);
+        siteHtml += `\n${html}`;
+        add(extractEmails(html, url, foundAt));
+        add(extractDeepEmails(html, url, foundAt));
         for (const p of extractPeople(html, url)) people.set(p.profileUrl, p);
         for (const a of extractAtsLinks(html)) ats.add(a);
       } catch {
         /* a public page that is missing says nothing; never log its body */
       }
+    };
+
+    // Layer 1: the company's own pages.
+    for (const page of OUTREACH.pages) await fetchPage(`https://${domain}${page}`);
+
+    // Careers subdomains and a capped set of relevant sitemap URLs.
+    for (const sub of ["careers", "jobs"]) await fetchPage(`https://${sub}.${domain}/`);
+    try {
+      const xml = await get(`https://${domain}/sitemap.xml`, { cacheMs: OUTREACH.pageCacheMs });
+      pages.push(`https://${domain}/sitemap.xml`);
+      for (const url of extractSitemapUrls(xml)) await fetchPage(url);
+    } catch {
+      /* no sitemap is not an error */
     }
+
+    // Layer 2: public GitHub org and commit authors on the company's own domain.
+    const org = githubOrgFromHtml(siteHtml);
+    if (org) {
+      const ghDeps: Parameters<typeof discoverGithubContacts>[2] = { now };
+      if (deps.getJson) ghDeps.getJson = deps.getJson;
+      if (deps.githubToken) ghDeps.token = deps.githubToken;
+      add(await discoverGithubContacts(org, domain, ghDeps));
+    }
+
+    // Layer 3: one capped domain dork when no decision-maker address was found.
+    if (![...emails.values()].some(isDecisionMaker)) {
+      try {
+        const searchOpts: { usageFile?: string; now?: Date } = { now: now() };
+        if (deps.usageFile) searchOpts.usageFile = deps.usageFile;
+        const results = deps.search
+          ? await deps.search(domainEmailQuery(domain))
+          : await searchQuery(domainEmailQuery(domain), searchOpts, "email_hiring");
+        for (const r of results) {
+          for (const c of extractEmails(`${r.title} ${r.snippet}`, r.url, foundAt)) {
+            if ((c.email.split("@")[1] ?? "").toLowerCase() !== domain.toLowerCase()) continue;
+            c.discoveredVia = "serper_domain_dork";
+            c.evidenceSource = "dork:site-snippet";
+            c.confidence = 0.6;
+            add([c]);
+          }
+        }
+      } catch {
+        /* a missing key or an exhausted daily cap simply ends the waterfall */
+      }
+    }
+
+    // Layer 4: optional free APIs, only when still no decision-maker address.
+    if (![...emails.values()].some(isDecisionMaker)) {
+      const apiDeps: Parameters<typeof hunterEmails>[1] = { now };
+      if (deps.getJson) apiDeps.getJson = deps.getJson;
+      if (deps.hunterKey) apiDeps.hunterKey = deps.hunterKey;
+      if (deps.snovKey) apiDeps.snovKey = deps.snovKey;
+      add(await hunterEmails(domain, apiDeps));
+      if (![...emails.values()].some(isDecisionMaker)) add(await snovEmails(domain, apiDeps));
+    }
+
+    // MX is checked for every unique domain so no unverified address reaches outreach.
+    const hosts = [...new Set([...emails.values()].map((c) => c.email.split("@")[1] ?? "").filter(Boolean))];
+    const mx = new Map<string, string>();
+    for (const host of hosts) {
+      const mxOpts: { resolver?: MxResolver; now?: Date; cacheFile?: string } = { now: now() };
+      if (deps.resolver) mxOpts.resolver = deps.resolver;
+      if (deps.mxCache) mxOpts.cacheFile = deps.mxCache;
+      mx.set(host, await checkMx(host, mxOpts));
+    }
+    for (const c of emails.values()) c.mxStatus = mx.get(c.email.split("@")[1] ?? "") === "valid" ? "valid" : "invalid";
+
     out.push(ContactScan.parse({ domain, contacts: [...emails.values()], people: [...people.values()], atsLinks: [...ats], pages }));
   }
   return out;

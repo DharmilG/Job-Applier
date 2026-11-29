@@ -65,6 +65,7 @@ import { applyImport, importExists, readImport } from "./answers/importAnswers.j
 import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releaseDecision, releaseWriter, withGpu } from "./util/gpuSlot.js";
 import { startDecisionServer } from "./run/decisionServer.js";
 import { loadAnalytics } from "./run/analytics.js";
+import { formatEmailEval, loadEmailEvalSet, runEmailEval } from "./analytics/emailEval.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
 
@@ -398,7 +399,13 @@ program
   .command("eval")
   .description("Read local run analytics and inline feedback against the labeled gold set")
   .option("--json", "print the analytics as JSON")
-  .action(async (o: { json?: boolean }) => {
+  .option("--emails", "run the email-discovery waterfall against the local gold set")
+  .action(async (o: { json?: boolean; emails?: boolean }) => {
+    if (o.emails) {
+      const summary = await runEmailEval(loadEmailEvalSet());
+      if (o.json) return console.log(JSON.stringify(summary, null, 2));
+      return console.log(formatEmailEval(summary));
+    }
     const a = loadAnalytics();
     if (o.json) return console.log(JSON.stringify(a, null, 2));
     const verdicts = a.feedback.reduce<Record<string, number>>((m, f) => { m[f.verdict] = (m[f.verdict] ?? 0) + 1; return m; }, {});
