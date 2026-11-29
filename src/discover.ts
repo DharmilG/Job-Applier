@@ -10,7 +10,7 @@ import { resolveShortLinks } from "./sources/shortLinks.js";
 import { JevClient } from "./jev/client.js";
 import { describe } from "./jobs/describe.js";
 import { capabilityFor } from "./accounts/capability.js";
-import { preFilter } from "./jobs/hardFilters.js";
+import { postDescribeFilter, preFilter } from "./jobs/hardFilters.js";
 import { isWalled, learnedWalledHosts } from "./jobs/walled.js";
 import { dedupe, type Job } from "./jobs/normalize.js";
 import { entryFor, KEPT_ON_REDISCOVERY, loadQueue, mutateQueue, sortEntries, type QueueEntry, type QueueFile, type QueueStatus } from "./jobs/queue.js";
@@ -259,7 +259,17 @@ export async function discover(profile: Profile, jev: JevClient, opts: DiscoverO
   const limited = typeof opts.limit === "number" ? toRate.slice(0, opts.limit) : toRate;
   log(`[discover] fetching ${limited.length} descriptions`);
   const described = await mapLimit(limited, DISCOVER.fetchConcurrency, (j) => describe(j));
-  const ready = described.map((r, i) => (r.ok ? r.value : (limited[i] as Job)));
+  const ready: Job[] = [];
+  let geoDropped = 0;
+  described.forEach((r, i) => {
+    const job = r.ok ? r.value : (limited[i] as Job);
+    const reason = postDescribeFilter(job, job.description ?? "");
+    if (reason) {
+      decided.push({ job, fit: null, reason });
+      geoDropped++;
+    } else ready.push(job);
+  });
+  if (geoDropped) log(`[discover] ${geoDropped} dropped by the post-describe geo filter`);
 
   log(`[discover] rating ${ready.length} with JEV`);
   let done = 0;

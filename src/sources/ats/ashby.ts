@@ -58,6 +58,8 @@ export async function fetchAshbyBoard(slug: string, companyFallback: string): Pr
       category: j.department ?? null,
       description: j.descriptionPlain ?? "",
       descriptionSource: j.descriptionPlain ? "api" : "none",
+      ...(j.workplaceType ? { workplaceType: j.workplaceType } : {}),
+      ...(j.isRemote !== undefined ? { isRemote: j.isRemote } : {}),
     });
   }
   return out;

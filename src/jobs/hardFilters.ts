@@ -50,6 +50,40 @@ export function locationTier(locations: string[]): LocationTier {
   return "international";
 }
 
+const GLOBAL_REMOTE = /\b(worldwide|global|anywhere|apac|asia pacific|india)\b/i;
+const REGION_ONLY = /(\b(us|usa|united states|eu|europe|uk|united kingdom|canada)\b[^,;.!?]{0,40}\bonly\b|\bonly\b[^,;.!?]{0,40}\b(us|usa|united states|eu|europe|uk|united kingdom|canada)\b)/i;
+const US_REMOTE = /(\bremote\b[^,;.!?]{0,40}\b(?:in|to|for)?\s*(?:the\s*)?(?:us|usa|united states)\b|\b(?:us|usa|united states)\b[^,;.!?]{0,40}\bremote\b)/i;
+const ONSITE_PHRASE = /\b(hybrid|on-?site|in[- ]office|office[- ]based|in[- ]person|in the office)\b/i;
+const NON_INDIA_OFFICE = /\b(united states|\busa?\b|new york|san francisco|seattle|austin|boston|chicago|los angeles|london|paris|berlin|toronto|vancouver|montreal|sydney|singapore|dublin|amsterdam)\b|\b(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/i;
+const US_EMPLOYMENT = /\b401\(k\)|w-2\b|u\.?s\.? payroll|us payroll/i;
+const NON_INDIA_TIMEZONE = /\b(us|eastern|central|pacific|mountain|uk|europe|eu|gmt[- ]?[0-9])\b[^,;.!?]{0,30}\btime ?zone\b|\btime ?zone\b[^,;.!?]{0,30}\b(us|eastern|central|pacific|mountain|uk|europe|eu)\b/i;
+
+/** True when an office, a location string or the body offers India as a real option. */
+function offersIndia(job: Job, description: string): boolean {
+  const places = [...job.locations, ...(job.offices ?? [])].join(" | ");
+  return INDIAN_CITY.test(places) || /\bindia\b/i.test(places) || INDIAN_CITY.test(description) || /\bin india\b|\bfrom india\b|\bindia-based\b/i.test(description);
+}
+
+/**
+ * Deterministic geo gate that runs after the description is fetched. The model never gets the last
+ * word on geography: a "Remote" label is refused when the body asks for a hybrid office outside
+ * India. India hybrid and India on-site roles are kept; a multi-office role with India as one of
+ * the options is kept too.
+ */
+export function postDescribeFilter(job: Job, description: string): string | null {
+  const places = [...job.locations, ...(job.offices ?? [])].join(" | ");
+  const body = description || "";
+  const text = `${places} ${body}`;
+  if (offersIndia(job, body) && !/\b(?:not|outside|excluded from)\s+(?:in\s+)?india\b/i.test(body)) return null;
+  if (/\bremote\b/i.test(text) && GLOBAL_REMOTE.test(text) && !REGION_ONLY.test(text)) return null;
+  if (ONSITE_PHRASE.test(body) && NON_INDIA_OFFICE.test(`${places} ${body.slice(0, 2500)}`)) return "hybrid or on-site outside India";
+  if (REGION_ONLY.test(text) || US_REMOTE.test(text)) return "remote is limited to another region";
+  if (/\bhybrid\b/i.test([...job.locations, job.workplaceType ?? "", ...(job.offices ?? [])].join(" ")) && !GLOBAL_REMOTE.test(text)) return "hybrid outside India";
+  if (US_EMPLOYMENT.test(body) && !GLOBAL_REMOTE.test(body)) return "US employment requirements";
+  if (NON_INDIA_TIMEZONE.test(body) && !GLOBAL_REMOTE.test(body)) return "non-India timezone requirement";
+  return null;
+}
+
 /** us: the candidate's standing in the United States. A candidate who may work there without sponsorship, now and later, is not ruled out by "no sponsorship". */
 export function preFilter(
   job: Job,

@@ -27,6 +27,10 @@ export type Job = {
   category: string | null;
   description?: string;
   descriptionSource?: "api" | "html" | "none";
+  /** Structured workplace metadata from the ATS, kept so a geo check need not guess from prose. */
+  workplaceType?: string;
+  isRemote?: boolean;
+  offices?: string[];
 };
 
 export function jobId(url: string): string {

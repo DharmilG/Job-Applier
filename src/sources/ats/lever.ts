@@ -15,8 +15,11 @@ const LeverPosting = z.object({
       allLocations: z.array(z.string()).optional(),
       commitment: z.string().optional(),
       team: z.string().optional(),
+      workplaceType: z.string().optional(),
     })
     .optional(),
+  workplaceType: z.string().optional(),
+  isRemote: z.boolean().optional(),
   descriptionPlain: z.string().optional(),
   description: z.string().optional(),
   additionalPlain: z.string().optional(),
@@ -58,6 +61,9 @@ export async function fetchLeverBoard(slug: string, companyFallback: string): Pr
       category: j.categories?.team ?? null,
       description: desc,
       descriptionSource: desc ? "api" : "none",
+      ...(j.workplaceType ? { workplaceType: j.workplaceType } : {}),
+      ...(j.isRemote !== undefined ? { isRemote: j.isRemote } : {}),
+      ...(j.categories?.workplaceType ? { workplaceType: j.categories.workplaceType } : {}),
     });
   }
   return out;

@@ -14,6 +14,7 @@ const GhJob = z.object({
   updated_at: z.string().optional(),
   content: z.string().optional(),
   company_name: z.string().optional(),
+  workplaceType: z.string().optional(),
 });
 const GhBoard = z.object({ jobs: z.array(z.unknown()) });
 
@@ -59,6 +60,8 @@ export async function fetchGreenhouseBoard(slug: string, companyFallback: string
       category: null,
       description: j.content ? htmlToText(j.content) : "",
       descriptionSource: j.content ? "api" : "none",
+      ...(j.workplaceType ? { workplaceType: j.workplaceType } : {}),
+      ...(j.offices?.length ? { offices: j.offices.map((o) => o.location ?? o.name ?? "").filter(Boolean) } : {}),
     });
   }
   return out;
