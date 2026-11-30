@@ -50,7 +50,7 @@ describe("deterministic rendering", () => {
     const dm = renderPlaybookOutreach("dm", slots, blanks());
     const follow = renderPlaybookOutreach("followup", slots, blanks());
     expect(founder.subject).toContain("Interested in building with");
-    expect(role.subject).toContain("Backend at Example Labs");
+    expect(role.subject).toContain("Backend intern at Example Labs");
     expect(referral.subject).toContain("Quick question about");
     expect(dm.body).toBe("");
     expect(dm.dmDraft).toMatch(/Portfolio:/i);

@@ -8,12 +8,14 @@ export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral",
 export type PlaybookTemplate = (typeof PLAYBOOK_TEMPLATES)[number];
 
 export const PlaybookBlanksSchema = z.object({
-  productObservation: z.string().min(1).max(320),
-  selectedProjectName: z.string().min(1).max(160),
-  relevanceLine: z.string().min(1).max(320),
-  followupReason: z.string().max(240).default(""),
-  dmBlanks: z.object({ hookLine: z.string().max(200).default(""), skillLine: z.string().max(200).default("") }).default({ hookLine: "", skillLine: "" }),
-  commentDraft: z.string().max(500).default(""),
+  // A blank the model cannot fill degrades to "" and the caller retries or substitutes a verified stand-in;
+  // the whole draft is never rejected because one unused blank was malformed.
+  productObservation: z.string().min(1).max(320).catch(""),
+  selectedProjectName: z.string().min(1).max(160).catch(""),
+  relevanceLine: z.string().min(1).max(320).catch(""),
+  followupReason: z.string().max(240).default("").catch(""),
+  dmBlanks: z.object({ hookLine: z.string().max(200).default("").catch(""), skillLine: z.string().max(200).default("").catch("") }).catch({ hookLine: "", skillLine: "" }),
+  commentDraft: z.string().max(500).default("").catch(""),
 });
 export type PlaybookBlanks = z.infer<typeof PlaybookBlanksSchema>;
 
@@ -81,12 +83,26 @@ export function cleanCompanyName(raw: string): string {
 
 /** Drops city/experience/urgency noise from a posting title. */
 export function cleanRole(raw: string): string {
-  return (raw ?? "")
-    .replace(/\b(job for fresher[^,]*|fresher\s*0[-–]\d+\s*y|urgent hiring|walk[- ]?in|immediate joiner|internship|intern)\b/gi, "")
-    .replace(/\b(in|at|for)\s+(Bengaluru|Bangalore|Ahmedabad|Gandhinagar|Pune|Mumbai|Hyderabad|Delhi|Delhi NCR|Gurugram|Gurgaon|Noida|Chennai|Kolkata|Remote|India)\b/gi, "")
-    .replace(/[-–—]\s*(Remote|Hybrid|Onsite|In-office)\b/gi, "")
+  let role = (raw ?? "")
+    // Templated list pages, hashes and template fragments never belong in a subject.
+    .replace(/[{}].*?[{}]/g, " ")
+    .replace(/#[A-Za-z][\w-]*/g, " ")
+    .replace(/[.·…]{2,}/g, " ")
+    .replace(/\b(job for fresher[^,]*|fresher\s*0[-–]\d+\s*y|urgent hiring|walk[- ]?in|immediate joiner|apply now|hiring)\b/gi, " ")
+    .replace(/\b(in|at|for)\s+(Bengaluru|Bangalore|Ahmedabad|Gandhinagar|Pune|Mumbai|Hyderabad|Delhi|Delhi NCR|Gurugram|Gurgaon|Noida|Chennai|Kolkata|Remote|India|Gujarat)\b/gi, " ")
+    .replace(/[-–—]\s*(Remote|Hybrid|Onsite|In-office)\b/gi, " ")
     .replace(/^[A-Z][a-z]+\s+(?=[A-Z])/, "")
-    .replace(/\s{2,}/g, " ").replace(/^[\s,|–-]+|[\s,|–-]+$/g, "").trim().slice(0, 60) || "Engineering role";
+    .replace(/[^\w\s+.#-]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,|–-]+|[\s,|–-]+$/g, "")
+    .trim();
+  // A scraped list of related titles is reduced to its first real role.
+  const first = role.split(/\s*[,|]\s*/).find((s) => /engineer|developer|intern|designer|analyst|manager|architect|scientist|trainee/i.test(s) && s.length > 3);
+  if (first) role = first;
+  role = role.replace(/\s{2,}/g, " ").trim();
+  // Only trim a trailing partial word when the slice actually cut the role short.
+  const clipped = role.length > 60 ? role.slice(0, 60).replace(/\s+\S*$/, "").trim() : role;
+  return clipped || "Engineering role";
 }
 
 /** Only a verified human display name earns a personal greeting. */

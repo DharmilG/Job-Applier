@@ -71,16 +71,30 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     allowedTemplates: [template],
   };
   const prompt = JSON.stringify({
-    task: "Fill the outreach playbook blanks as JSON.",
-    companyFacts: state,
-    fields: {
-      productObservation: "A short phrase of 5-14 words about this company's product, taken only from companyFacts. Not a full definition sentence.",
-      selectedProjectName: "Exactly one name from verifiedProjects.",
-      relevanceLine: "One sentence connecting your verified stack and selected project to their work.",
-      followupReason: template === "followup" ? "One short reason you are still interested." : "",
-      dmBlanks: { hookLine: "One short opener for a DM.", skillLine: "One short line about your relevant skill." },
-      commentDraft: "One or two sentences for a public reply if DMs are closed.",
+    task: "Fill the outreach playbook blanks as JSON. Reply with one JSON object and nothing else.",
+    outputShape: {
+      productObservation: "string, 5-14 words, or empty string",
+      selectedProjectName: "exact string from companyFacts.verifiedProjects, never empty",
+      relevanceLine: "string, one or two sentences",
+      followupReason: "string or empty string",
+      dmBlanks: { hookLine: "string", skillLine: "string" },
+      commentDraft: "string or empty string",
     },
+    example: {
+      productObservation: "a practical developer platform for small teams",
+      selectedProjectName: verified[0] ?? "Composable E-Commerce Platform",
+      relevanceLine: "I have built backend services with node, typescript and postgresql, which is the kind of work your team needs.",
+      followupReason: "",
+      dmBlanks: { hookLine: "Hi, I saw your hiring post.", skillLine: "I build backend services with Node.js." },
+      commentDraft: "",
+    },
+    rules: [
+      "selectedProjectName MUST be copied exactly from companyFacts.verifiedProjects.",
+      "Never invent a project, tool, metric, employer or company fact.",
+      "Every value must be a plain string; never null, never an object.",
+      "No greetings, sign-offs or markdown fences in the values.",
+    ],
+    companyFacts: state,
   });
 
   const outcome = await writeWithFallback({
@@ -94,6 +108,16 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome, providerErrors: outcome.providerErrors };
 
   let blanks = outcome.value as PlaybookBlanks;
+  // One targeted retry when a blank the email actually renders came back empty.
+  const needsRetry = !blanks.relevanceLine.trim()
+    || (!blanks.productObservation.trim() && !["role_hiring", "referral", "followup"].includes(template));
+  if (needsRetry) {
+    const retry = await writeWithFallback({
+      prompt: `${prompt}\nCORRECTION: some blanks came back empty. Fill relevanceLine with one or two sentences connecting the verified stack to the company's work, and productObservation with a short 5-14 word phrase from companyFacts. Never empty.`,
+      system: SYSTEM, schema: PlaybookBlanksSchema, policy: opts.policy, meta: { purpose: "log", jobId: entry.id },
+    }, opts.deps ?? {});
+    if (retry.ok) blanks = retry.value as PlaybookBlanks;
+  }
   if (!blanks.productObservation.trim() && (template === "role_hiring" || template === "referral" || template === "followup")) {
     // These templates never render productObservation; a short factual stand-in is harmless.
     blanks = { ...blanks, productObservation: "the engineering work described in the posting" };
@@ -105,8 +129,10 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     if (retry.ok) blanks = retry.value as PlaybookBlanks;
     else return { ok: false, reason: "writer returned an empty productObservation twice", template, outcome: retry, providerErrors: retry.ok ? [] : retry.providerErrors };
   }
-  const chosen = verified.find((p) => p.toLowerCase() === blanks.selectedProjectName.trim().toLowerCase());
-  if (!chosen) return { ok: false, reason: `selected project "${blanks.selectedProjectName}" is not verified in the profile`, template, outcome };
+  // The model's project choice is honoured only when it names a real profile project.
+  // Otherwise code picks the first verified project: nothing is ever invented.
+  const chosen = verified.find((p) => p.toLowerCase() === blanks.selectedProjectName.trim().toLowerCase()) ?? verified[0];
+  if (!chosen) return { ok: false, reason: "the profile lists no verifiable project", template, outcome };
   const canonical: PlaybookBlanks = { ...blanks, selectedProjectName: chosen };
   const rendered = renderPlaybookOutreach(template, slots, canonical);
   const draft: EmailDraft = {
