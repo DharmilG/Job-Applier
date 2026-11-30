@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { WRITER_HARNESS } from "../src/config.js";
-import { isSpawnable, launchCommand, parseCodexJsonl, parseJsonLoose, providerCommand, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
+import { isSpawnable, launchCommand, parseCodexJsonl, parseJsonLoose, providerCommand, providerTimeout, selectExecutable, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
 import { loadPolicy } from "../src/run/policy.js";
 import { outreachSearch } from "../src/outreach/search.js";
 import { runOutreach } from "../src/outreach/autoSend.js";
@@ -30,6 +30,13 @@ function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; auth
 }
 
 describe("writer harness", () => {
+  it("prefers .exe, then .cmd, .bat, .ps1 from Windows where output", () => {
+    const lines = ["C:/npm/codex", "C:/npm/codex.cmd", "C:/Program Files/codex.exe", "C:/npm/codex.ps1"];
+    expect(selectExecutable(lines)).toBe("C:/Program Files/codex.exe");
+    expect(selectExecutable(["C:/npm/freebuff", "C:/npm/freebuff.cmd"])).toBe("C:/npm/freebuff.cmd");
+    expect(selectExecutable(["C:/npm/agy"])).toBeNull();
+  });
+
   it("launches Windows .ps1 and .cmd shims without shell:true", () => {
     const ps = launchCommand("C:/tools/freebuff.ps1", ["--cwd", "sandbox"]);
     expect(ps.cmd).toBe("powershell.exe");
@@ -43,9 +50,12 @@ describe("writer harness", () => {
   });
 
   it("passes agy --print-timeout as a Go duration string", () => {
-    const command = providerCommand("antigravity", "flash", "fill");
-    expect(command?.args).toContain("60s");
-    expect(command?.args).not.toContain("60000");
+    const command = providerCommand("antigravity", "gemini-3.8-flash-low", "fill");
+    expect(command?.args).toContain("240s");
+    expect(command?.args).toContain("-p=fill");
+    expect(command?.args).not.toContain("240000");
+    expect(command?.args).not.toContain("-p");
+    expect(providerTimeout("antigravity")).toBe(240_000);
   });
 
   it("preserves structured provider errors on human failover", async () => {
@@ -55,7 +65,7 @@ describe("writer harness", () => {
     expect(out.ok).toBe(false);
     if (!out.ok) {
       expect(out.providerErrors.map((e) => e.provider)).toEqual(["codex"]);
-      expect(out.reason).toContain("codex (");
+      expect(out.reason).toContain("codex:");
     }
   });
 

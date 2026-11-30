@@ -86,9 +86,11 @@ export function providerCommand(id: WriterProviderId, model: string, prompt: str
       // Verified: --cwd <dir>. No --trust-agents (would load repo .agents/mcp.json).
       return { cmd: "freebuff", args: ["--cwd", WRITER_HARNESS.sandbox], stdin: prompt };
     case "antigravity":
-      // Verified: -p/--print, --output-format json, --model, --print-timeout, --sandbox.
-      // Verified: --print-timeout takes a Go duration string ("60s"), not raw milliseconds.
-      return { cmd: "agy", args: ["-p", "--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(WRITER_HARNESS.timeoutMs / 1000)}s`, prompt] };
+      // Verified: `-p=<prompt>` must be one argument; --print-timeout takes a Go duration string.
+      return {
+        cmd: "agy",
+        args: ["--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(WRITER_HARNESS.agyTimeoutMs / 1000)}s`, `-p=${prompt}`],
+      };
     case "opencode":
       // Verified: `opencode run --format json --model provider/model <message>`.
       return { cmd: "opencode", args: ["run", "--format", "json", "--model", model, prompt] };
@@ -111,15 +113,35 @@ export function isSpawnable(resolved: string | null): boolean {
   return /\.(ps1|cmd|bat|exe)$/i.test(resolved) || !/[\/\\]\.[^./\\]+$/.test(resolved);
 }
 
+/** Windows npm installs emit an extensionless bash shim first; skip it for a real executable. */
+export function selectExecutable(lines: string[]): string | null {
+  const paths = lines.map((s) => s.trim()).filter(Boolean);
+  for (const ext of ["exe", "cmd", "bat", "ps1"]) {
+    const hit = paths.find((p) => new RegExp(`\\.${ext}$`, "i").test(p));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 const defaultWhich = async (cmd: string): Promise<string | null> => {
-  const finder = process.platform === "win32" ? "where" : "which";
+  if (process.platform !== "win32") {
+    try {
+      const { stdout } = await run("which", [cmd], { timeout: 3000, windowsHide: true });
+      return String(stdout).split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? null;
+    } catch {
+      return null;
+    }
+  }
   try {
-    const { stdout } = await run(finder, [cmd], { timeout: 3000, windowsHide: true });
-    return String(stdout).split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? null;
+    const { stdout } = await run("where", [cmd], { timeout: 3000, windowsHide: true });
+    return selectExecutable(String(stdout).split(/\r?\n/));
   } catch {
     return null;
   }
 };
+
+/** agy needs longer for a full playbook prompt; the other CLIs stay at the default. */
+export const providerTimeout = (id: WriterProviderId): number => id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs;
 
 const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
   const { stdout } = await run(cmd, args, { cwd: opts.cwd, timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
@@ -171,8 +193,8 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
     if (until > now().getTime()) { note(id, `${id} is cooling down`); continue; }
 
     if (id === "human") {
-      const detail = providerErrors.length ? `; failed: ${providerErrors.map((e) => `${e.provider} (${e.reason})`).join(" | ")}` : "";
-      return { ok: false, provider: "human", reason: `held for the person to write${detail}`, human: true, providerErrors };
+      const compact = providerErrors.map((e) => `${e.provider}: ${e.reason.replace(/[\r\n]+/g, " ").slice(0, 100)}`).join("; ");
+      return { ok: false, provider: "human", reason: `held for the person to write${compact ? `; failed: ${compact}` : ""}`, human: true, providerErrors };
     }
     const model = (policy?.writerModels?.[id] ?? WRITER_MODELS_DEFAULT[id] ?? "auto") as string;
 
@@ -201,7 +223,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
     const launch = launchCommand(found, command.args);
     try {
       mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-      const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
+      const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin });
       if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
       const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
       const value = call.schema.parse(parseJsonLoose(raw));

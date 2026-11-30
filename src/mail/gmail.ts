@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
 import { GMAIL, PATHS } from "../config.js";
+import { loadProfile } from "../profile/schema.js";
 import type { SecretStore } from "../accounts/secrets.js";
 import { openExternal } from "../util/platform.js";
 import { Secret } from "../util/redact.js";
@@ -50,12 +51,32 @@ async function token(fetcher: Fetch, body: Record<string, string>): Promise<z.in
 /** Opens a link in the person's own browser. */
 const openLink = (url: string) => openExternal(url);
 
+/** Builds the raw OAuth consent URL, including the account hint. No secret is in it. */
+export function buildConsentUrl(opts: {
+  clientId: string; redirect: string; scope: string; challenge: string; state: string; loginHint?: string | undefined;
+}): string {
+  const url = new URL(GMAIL.authUrl);
+  url.search = new URLSearchParams({
+    client_id: opts.clientId,
+    redirect_uri: opts.redirect,
+    response_type: "code",
+    scope: opts.scope,
+    code_challenge: opts.challenge,
+    code_challenge_method: "S256",
+    state: opts.state,
+    access_type: "offline",
+    prompt: "consent",
+    ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
+  }).toString();
+  return url.href;
+}
+
 /**
  * Connects a Gmail mailbox. `clientFile` is the JSON Google Cloud gives for a Desktop app OAuth
  * client: its secret goes to the Keychain and the file is no longer needed. The person approves
  * in their own browser. Returns the address of the mailbox that was connected.
  */
-export async function connect(store: SecretStore, opts: { clientFile?: string; file?: string; fetcher?: Fetch; open?: (url: string) => void; say?: (line: string) => void; scope?: string; refreshItem?: string; phrase?: string } = {}): Promise<string> {
+export async function connect(store: SecretStore, opts: { clientFile?: string; file?: string; fetcher?: Fetch; open?: (url: string) => void; say?: (line: string) => void; scope?: string; refreshItem?: string; phrase?: string; noOpen?: boolean; email?: string } = {}): Promise<string> {
   const file = opts.file ?? PATHS.gmail;
   const fetcher = opts.fetcher ?? fetch;
   const say = opts.say ?? ((line: string) => console.log(line));
@@ -71,6 +92,7 @@ export async function connect(store: SecretStore, opts: { clientFile?: string; f
 
   const verifier = b64url(randomBytes(48));
   const state = b64url(randomBytes(24));
+  const loginHint = opts.email?.trim() || loadProfile().email?.trim() || "";
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const redirect = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -91,20 +113,15 @@ export async function connect(store: SecretStore, opts: { clientFile?: string; f
         if (ok) resolve(got);
         else reject(new Error(failed === "access_denied" ? "you declined on Google's consent page, so nothing was connected" : "Google's answer did not match this request, so nothing was connected"));
       });
-      const ask = new URL(GMAIL.authUrl);
-      ask.search = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirect,
-        response_type: "code",
-        scope: opts.scope ?? GMAIL.scope,
-        code_challenge: b64url(createHash("sha256").update(verifier).digest()),
-        code_challenge_method: "S256",
-        state,
-        access_type: "offline",
-        prompt: "consent",
-      }).toString();
-      say(opts.phrase ?? "Your browser is opening Google's consent page. Approve read-only access to Gmail there.");
-      (opts.open ?? openLink)(ask.href);
+      const consent = buildConsentUrl({
+        clientId, redirect, scope: opts.scope ?? GMAIL.scope,
+        challenge: b64url(createHash("sha256").update(verifier).digest()),
+        state, loginHint,
+      });
+      say(opts.phrase ?? "Open this URL in the correct Chrome profile to approve access to Gmail:");
+      // Always print the raw consent URL so it can be copied into the right Chrome profile.
+      say(consent);
+      if (!opts.noOpen) (opts.open ?? openLink)(consent);
     });
     const reply = await token(fetcher, { grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, client_secret: clientSecret.reveal(), redirect_uri: redirect });
     if (!reply.refresh_token) throw new Error("Google gave no long-lived token. Remove the tool's access at myaccount.google.com/permissions and connect again");

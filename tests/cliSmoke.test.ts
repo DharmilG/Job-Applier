@@ -18,6 +18,12 @@ describe("CLI registration smoke", () => {
     expect(outreach?.description()).toMatch(/run|clean|add|draft|list/);
   });
 
+  it("registers gmail --no-open and --email", () => {
+    const gmail = program.commands.find((c) => c.name() === "gmail");
+    const flags = (gmail?.options ?? []).map((o) => o.long);
+    expect(flags).toEqual(expect.arrayContaining(["--no-open", "--email", "--client"]));
+  });
+
   it("prints --help without throwing", async () => {
     let out = "";
     program.configureOutput({ writeOut: (s) => { out += s; }, writeErr: () => undefined });

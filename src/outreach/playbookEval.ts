@@ -12,6 +12,17 @@ export const BANNED_PHRASES = [
 
 const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
 
+/** Target-owned names and facts may be quoted in a draft; they are not candidate claims. */
+export function targetContext(entry: OutreachEntry): string[] {
+  return [
+    entry.company ?? "", entry.domain ?? "", entry.founderHandle ?? "", entry.roleSummary ?? "",
+    ...entry.contacts.map((c) => c.name ?? ""),
+    ...entry.people.map((p) => p.name ?? ""),
+    entry.researchBrief ? JSON.stringify(entry.researchBrief) : "",
+    entry.funding ? JSON.stringify(entry.funding) : "",
+  ].filter(Boolean);
+}
+
 /** Returns every deterministic reason this draft cannot be sent. No model calls here. */
 export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "kind" | "selectedProject">, profile: Profile, entry?: OutreachEntry): string[] {
   const problems: string[] = [];
@@ -36,8 +47,8 @@ export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "k
   if (entry) {
     const open = [{ selector: "draft", label: "Cold email", kind: "textarea" as const, question: "", hint: "", required: true, maxLength: null, options: [], why: "draft" }];
     const resolution = { verdict: "ready" as const, reason: "", answers: [{ selector: "draft", value: draft.body, reusable: false }] };
-    const extra = [entry.funding, entry.researchBrief].filter(Boolean).map((v) => JSON.stringify(v));
-    extra.push(entry.company ?? "", entry.roleSummary ?? "", "API Node React TypeScript PostgreSQL Redis Python Go");
+    const extra = targetContext(entry);
+    extra.push("API Node React TypeScript PostgreSQL Redis Python Go");
     const found = claimProblems(resolution, profile, null, open, extra).problems;
     for (const p of found.slice(0, 4)) problems.push(`unverified claim: ${p}`);
   }

@@ -21,7 +21,7 @@ export type DraftInput = {
   previousAt?: string | undefined;
 };
 export type DraftResult = { subject: string; body: string; resumeVariant: "default" | "go" };
-export type DraftContext = { funding?: unknown; brief?: unknown };
+export type DraftContext = { funding?: unknown; brief?: unknown; extra?: string[] | undefined };
 
 /** Apply the three gates to any draft, written by a model or by the person. */
 export function checkDraft(reply: { subject: string; body: string }, profile: Profile, kind: "initial" | "followup", context: DraftContext = {}): void {
@@ -34,6 +34,7 @@ export function checkDraft(reply: { subject: string; body: string }, profile: Pr
   const open = [{ selector: "draft", label: "Cold email", kind: "textarea", question: "", hint: "", required: true, maxLength: null, options: [], why: "draft" }];
   const resolution = { verdict: "ready" as const, reason: "", answers: [{ selector: "draft", value: reply.body, reusable: false }] };
   const extra = [context.funding, context.brief].filter((v) => v !== undefined && v !== null).map((v) => JSON.stringify(v));
+  extra.push(...(context.extra ?? []));
   // Funding vocabulary belongs to the target company, never to the candidate's claims.
   if (context.funding) extra.push("Series A Series B seed pre-seed bootstrapped funding round congrats investors");
   const { problems } = claimProblems(resolution, profile, null, open, extra);

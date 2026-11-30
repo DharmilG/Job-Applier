@@ -53,7 +53,13 @@ describe("deterministic rendering", () => {
     for (const r of [founder, role, referral]) {
       expect(words(r.body)).toBeGreaterThanOrEqual(80);
       expect(words(r.body)).toBeLessThanOrEqual(150);
+      expect((r.body.match(/https?:\/\//g) ?? []).length).toBeLessThanOrEqual(2);
     }
+    expect(founder.body).toContain(slots.githubUrl);
+    expect(role.body).toContain(slots.linkedinUrl);
+    expect(referral.body).toContain(slots.portfolioUrl);
+    expect(referral.body).not.toContain(slots.githubUrl);
+    expect((follow.body.match(/https?:\/\//g) ?? []).length).toBe(0);
     expect(words(follow.body)).toBeLessThanOrEqual(80);
   });
 });
@@ -65,6 +71,17 @@ describe("playbook truth gates", () => {
   it("accepts a clean rendered draft with a verified project", () => {
     const problems = playbookProblems({ subject: good.subject, body: good.body, kind: "initial", selectedProject: project }, profile, entry());
     expect(problems).toEqual([]);
+  });
+
+  it("accepts company and recipient names that come from the target record", () => {
+    const targeted = entry({
+      company: "Vinayak Labs", founderHandle: "vinayak", domain: "vinayak.invalid",
+      contacts: [{ email: "v@vinayak.invalid", roleKind: "founder", sourceUrl: "https://vinayak.invalid", foundAt: "x", name: "Vinayak Rao" }],
+    });
+    const rendered = renderPlaybookOutreach("founder_startup", deterministicSlots(targeted, profile), blanks());
+    const body = rendered.body.replace(/Vinayak Labs/g, "Vinayak Labs").replace(/Vinayak/g, "Vinayak");
+    const problems = playbookProblems({ subject: rendered.subject, body, kind: "initial", selectedProject: project }, profile, targeted);
+    expect(problems.join(" ")).not.toMatch(/unverified claim:.*Vinayak/);
   });
 
   it("rejects an unverified project", () => {

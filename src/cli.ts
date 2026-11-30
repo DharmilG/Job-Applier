@@ -828,13 +828,16 @@ program
   .command("gmail <action>")
   .description("Let the tool read the email a job board sends to prove your address when an account is made. connect | status | disconnect. Read-only access, kept in your system's secret store")
   .option("--client <file>", "with connect: the OAuth client file Google Cloud gave you (a Desktop app client)")
-  .action(async (action: string, o: { client?: string }) => {
+  .option("--no-open", "print the consent URL without opening the wrong Chrome profile")
+  .option("--email <addr>", "pre-select this Google account on the consent page")
+  .action(async (action: string, o: { client?: string; open?: boolean; email?: string }) => {
     const store = defaultStore();
+    const oauth = { ...(o.client ? { clientFile: o.client } : {}), ...(o.open === false ? { noOpen: true } : {}), ...(o.email ? { email: o.email } : {}) };
     if (action === "connect") {
-      const email = await connectGmail(store, o.client ? { clientFile: o.client } : {});
+      const email = await connectGmail(store, oauth);
       console.log(`Connected ${email}, read-only. The tool reads one kind of message: the verification email a job board sends when one of your accounts is made or used.\nYou can delete the client file now. To withdraw access: npx jev gmail disconnect`);
     } else if (action === "connect-compose") {
-      const email = await connectCompose(store, o.client ? { clientFile: o.client } : {});
+      const email = await connectCompose(store, oauth);
       console.log(`Connected ${email} for Gmail drafts and sends. The read-only token is untouched. You still send every message yourself from Gmail.`);
     } else if (action === "status") {
       const g = loadGmail();

@@ -41,8 +41,19 @@ export const localTokenBudget = (): number => Math.floor(JEV_LOCAL.contextTokens
 /** A fresh 250-country/university dropdown must never produce a prompt larger than this. */
 export const MAX_CHOICE_PROMPT_TOKENS = 750;
 /** Conservative ceiling for ONE local question (instructions + all options) below the 1024 ubatch. */
-export const PER_QUESTION_TOKEN_CEILING = 800;
+export const PER_QUESTION_TOKEN_CEILING = 850;
 export const conservativeTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3);
+
+/** Truncates oversized state strings (page context, field hints) so no local prompt block exceeds the ubatch. */
+export function capStateForLocal(value: unknown, depth = 0): unknown {
+  if (depth > 8) return "";
+  if (typeof value === "string") return value.length > 180 ? `${value.slice(0, 177)}...` : value;
+  if (Array.isArray(value)) return value.slice(0, 30).map((v) => capStateForLocal(v, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, capStateForLocal(v, depth + 1)]));
+  }
+  return value;
+}
 const NEUTRAL_OPTION = /^(other|prefer not to say|n\/a|not applicable|none|unknown|no preference|rather not say|not sure|undecided)$/i;
 
 function profileCorpus(profile: Profile): string {
@@ -321,13 +332,13 @@ export function capQuestion(question: Question | undefined, label: string): void
   }
   if (question.type !== "choice" || !question.criteria) return;
   const tokens = label.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2);
-  const trim = (s: string) => s.length > 140 ? `${s.slice(0, 137)}...` : s;
+  const trim = (s: string) => s.length > 100 ? `${s.slice(0, 97)}...` : s;
   const scored = Object.entries(question.criteria).map(([key, value]) => {
     const text = `${key} ${value}`.toLowerCase();
     const points = tokens.reduce((n, t) => n + (text.includes(t) ? 3 : 0), 0) + (NEUTRAL_OPTION.test(value) ? 50 : 0);
     return { key, value: trim(value), points };
   }).sort((a, b) => b.points - a.points || a.key.localeCompare(b.key));
-  for (const count of [20, 16, 12, 8, 5, 3]) {
+  for (const count of [20, 16, 12, 8, 5, 3, 2, 1]) {
     const picked = scored.slice(0, count);
     const none = scored.find((s) => s.key === NONE);
     if (none && !picked.some((s) => s.key === NONE)) picked.push(none);
@@ -519,12 +530,13 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
       const half = Math.ceil(chunk.length / 2);
       return { ...(await ask(chunk.slice(0, half))), ...(await ask(chunk.slice(half))) };
     };
+    const rawState = buildFormState(profile, job, dump, chunk);
+    const state = jevLocal() ? capStateForLocal(rawState) : rawState;
     if (jevLocal() && chunk.length > 1) {
-      const state = buildFormState(profile, job, dump, chunk);
-      if (estimateTokens({ state, questions }) > localTokenBudget()) return split();
+      if (conservativeTokens({ state, questions }) > localTokenBudget()) return split();
     }
     try {
-      return await jev.decide(buildFormState(profile, job, dump, chunk), questions, `map-form:${job.id}:${job.company}`);
+      return await jev.decide(state as Parameters<typeof jev.decide>[0], questions, `map-form:${job.id}:${job.company}`);
     } catch (err) {
       if (chunk.length < 2 || !/max_tokens_exceeded|context length|too large|exceeds the available context size/i.test(err instanceof Error ? err.message : "")) throw err;
       return split();

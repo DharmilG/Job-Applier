@@ -71,7 +71,12 @@ const paras = (...parts: string[]): string => parts.filter((s) => s.trim().lengt
 export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
   const skill = slots.verifiedSkills.slice(0, 5).join(", ");
   const proof = slots.verifiedProjects.slice(0, 3).join(", ");
-  const links = [slots.portfolioUrl, slots.githubUrl, slots.linkedinUrl].filter(Boolean).slice(0, 3).join(" · ");
+  // Each template gets at most two links, never all three.
+  const chosenLinks = template === "founder_startup" ? [slots.portfolioUrl, slots.githubUrl]
+    : template === "role_hiring" ? [slots.linkedinUrl, slots.portfolioUrl]
+      : template === "referral" || template === "dm" ? [slots.portfolioUrl]
+        : [];
+  const links = chosenLinks.filter(Boolean).slice(0, 2).join(" · ");
   const greeting = slots.contactName ? `Hi ${slots.contactName},` : "Hi,";
   const other = slots.verifiedProjects.filter((p) => p !== blanks.selectedProjectName).slice(0, 2).join(", ");
 

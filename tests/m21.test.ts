@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProfileSchema } from "../src/profile/schema.js";
-import { MAX_CHOICE_PROMPT_TOKENS, PER_QUESTION_TOKEN_CEILING, conservativeTokens, estimateTokens, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
+import { MAX_CHOICE_PROMPT_TOKENS, PER_QUESTION_TOKEN_CEILING, capStateForLocal, conservativeTokens, estimateTokens, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
 import type { DumpedField } from "../src/forms/fields.js";
 import { calibratedUnit, scoreFromAnswers } from "../src/jobs/rate.js";
 import type { Answer } from "../src/jev/types.js";
@@ -60,6 +60,14 @@ describe("huge dropdown shortlist", () => {
     expect(raw).toBeGreaterThan(1500);
     const capped = questionsFor([f], profile);
     expect(conservativeTokens(capped.f0)).toBeLessThanOrEqual(PER_QUESTION_TOKEN_CEILING);
+  });
+
+  it("caps a Meesho-sized state payload below the 1024-token batch ceiling", () => {
+    process.env.JEV_PROVIDER = "local";
+    const raw = { page: { context: "apply now ".repeat(300) }, fields: [{ label: "Eligibility", hint: "read carefully ".repeat(200), options: [{ label: "yes" }] }] };
+    expect(conservativeTokens(raw)).toBeGreaterThan(1500);
+    const capped = capStateForLocal(raw);
+    expect(conservativeTokens(capped)).toBeLessThan(1000);
   });
 
   it("caps a long generic key list on a text field in local mode", () => {

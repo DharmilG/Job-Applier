@@ -693,13 +693,15 @@ export const WRITER_PROVIDERS_DEFAULT: Record<(typeof WRITER_PROVIDER_IDS)[numbe
   codex: true, freebuff: true, antigravity: true, opencode: true, local: true, human: true,
 };
 export const WRITER_MODELS_DEFAULT: Record<string, string> = {
-  codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "flash", opencode: "flash", local: "kev-4b", human: "human",
+  codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "gemini-3.8-flash-low", opencode: "gemini-3.8-flash-low", local: "kev-4b", human: "human",
 };
 /** Mega-cap platforms are never cold-email targets for local-company outreach. */
 export const MEGA_CAP_DOMAINS = new Set(["google.com", "microsoft.com", "amazon.com", "apple.com", "meta.com", "facebook.com"]);
 
 export const WRITER_HARNESS = {
-  timeoutMs: 60_000,
+  /** Default CLI timeout; agy gets a longer allowance for a full playbook prompt. */
+  timeoutMs: envCount("WRITER_TIMEOUT_MS", 120_000, 1_000, 600_000),
+  agyTimeoutMs: 240_000,
   cooldownMs: 15 * 60_000,
   sandbox: path.join(ROOT, "data", "runs", "writer-sandbox"),
 } as const;
