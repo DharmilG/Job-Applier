@@ -160,8 +160,10 @@ export function cleanRole(raw: string): string {
   const first = role.split(/\s*[,|]\s*/).map((s) => dropCompanyPrefix(stripNoise(s))).find((s) => ROLE_KEYWORD.test(s) && s.length > 3);
   if (first) role = first; else role = dropCompanyPrefix(role);
   role = role.replace(/\s{2,}/g, " ").replace(/^[\s,|]+|[\s,|]+$/g, "").trim();
-  // Without a recognisable role there is no honest subject line at all.
-  if (!ROLE_KEYWORD.test(role)) return "Engineering role";
+  // A real title is a short noun phrase. A sentence fragment ("Technologies is AI ML Engineers"),
+  // an over-long scrape or a verb form is not a title, so it is not rendered into a subject.
+  const words = role.split(/\s+/).filter(Boolean);
+  if (!ROLE_KEYWORD.test(role) || words.length > 4 || /\b(?:is|are|was|were|has|have|does|do|and)\b/i.test(role)) return "Engineering role";
   // Only trim a trailing partial word when the slice actually cut the role short.
   const clipped = role.length > 60 ? role.slice(0, 60).replace(/\s+\S*$/, "").trim() : role;
   return clipped || "Engineering role";
