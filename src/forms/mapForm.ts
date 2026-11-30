@@ -38,6 +38,47 @@ const exactKeyForLabel = (label: string): string | null => EXACT_LABEL_KEYS[labe
 export const estimateTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3.5);
 export const localTokenBudget = (): number => Math.floor(JEV_LOCAL.contextTokens * 0.78);
 
+/** A fresh 250-country/university dropdown must never produce a prompt larger than this. */
+export const MAX_CHOICE_PROMPT_TOKENS = 750;
+const NEUTRAL_OPTION = /^(other|prefer not to say|n\/a|not applicable|none|unknown|no preference|rather not say|not sure|undecided)$/i;
+
+function profileCorpus(profile: Profile): string {
+  const edu = profile.education[0];
+  return [
+    Object.values(profile.address ?? {}).join(" "),
+    profile.preferences?.preferredLocations?.join(" ") ?? "",
+    profile.workAuthorization?.authorizedCountries?.join(" ") ?? "",
+    profile.workAuthorization?.citizenships?.join(" ") ?? "",
+    profile.workAuthorization?.statement ?? "",
+    edu?.school ?? "", edu?.degree ?? "", edu?.field ?? "",
+    Object.values(profile.demographics ?? {}).join(" "),
+    profile.answers.map((a) => a.answer).join(" "),
+    profile.facts.join(" "),
+    Object.values(profile.skills ?? {}).flat().join(" "),
+  ].join(" ").toLowerCase();
+}
+
+/** Deterministically keeps the options most likely relevant to the candidate, with their original indices. */
+export function shortlistOptionIndices(options: DumpedField["options"], profile: Profile | undefined, title = ""): number[] {
+  const all = options.map((_, i) => i);
+  const label = (i: number) => (options[i]?.label || options[i]?.value || "").trim();
+  if (!profile || (all.length <= 20 && estimateTokens({ question: title, criteria: Object.fromEntries(all.map((i) => [`o${i}`, label(i)])) }) <= MAX_CHOICE_PROMPT_TOKENS)) return all;
+  const corpus = profileCorpus(profile);
+  const scored = all.map((i) => {
+    const lower = label(i).toLowerCase();
+    let points = NEUTRAL_OPTION.test(lower) ? 100 : 0;
+    for (const token of lower.split(/[^a-z0-9]+/).filter((t) => t.length > 2)) if (corpus.includes(token)) points += 4;
+    if (lower.length > 3 && corpus.includes(lower)) points += 12;
+    return { i, points };
+  }).sort((a, b) => b.points - a.points || a.i - b.i);
+  for (let count = Math.min(20, scored.length); count >= 3; count--) {
+    const picked = scored.slice(0, count).map((s) => s.i).sort((a, b) => a - b);
+    const criteria = Object.fromEntries(picked.map((i) => [`o${i}`, label(i)]));
+    if (estimateTokens({ question: title, criteria }) <= MAX_CHOICE_PROMPT_TOKENS) return picked;
+  }
+  return scored.slice(0, 3).map((s) => s.i);
+}
+
 export function buildFormState(profile: Profile, job: Job, dump: FieldsDump, fields: DumpedField[]): Record<string, unknown> {
   const later = sponsorshipLater(profile);
   const tier = locationTier(job.locations);
@@ -224,7 +265,7 @@ const KEYS_BY_KIND: Partial<Record<string, string[]>> = {
   url: ["linkedin_url", "github_url", "website_url", "leave_blank"],
 };
 
-export function questionsFor(fields: DumpedField[]): Questions {
+export function questionsFor(fields: DumpedField[], profile?: Profile): Questions {
   const q: Questions = {};
   const keyCriteria: Record<string, string> = { ...ALL_KEYS };
   for (const [intent, desc] of Object.entries(BANK_INTENTS)) keyCriteria[`bank:${intent}`] = desc;
@@ -242,13 +283,15 @@ export function questionsFor(fields: DumpedField[]): Questions {
       q[f.id] = choice(`${title}: which value should fill it?`, keyCriteria);
     } else if (f.kind === "select" || f.kind === "radio" || f.kind === "combobox") {
       const opts = f.options;
-      if (!hasChoosableOptions(f)) {
-        // No list yet, or one too long to show (countries, schools): JEV names the value and code finds it in the list.
+      const indices = jevLocal() ? shortlistOptionIndices(opts, profile, title) : opts.map((_, i) => i);
+      const shortlisted = indices.length > 0 && indices.length < opts.length;
+      if (!hasChoosableOptions(f) && !shortlisted) {
+        // No list yet, or one too long to show: JEV names the value and code finds it in the list.
         q[f.id] = choice(`${title}: a dropdown ${opts.length ? `with ${opts.length} options, too many to list` : "whose options are not visible yet"}. Which value belongs in it?`, keyCriteria);
         continue;
       }
       const criteria: Record<string, string> = {};
-      opts.forEach((o, i) => (criteria[`o${i}`] = o.label || o.value));
+      indices.forEach((i) => (criteria[`o${i}`] = opts[i]?.label || opts[i]?.value || ""));
       criteria[NONE] = f.required ? "No option fits the candidate at all" : "Leave unselected: optional and not applicable";
       q[f.id] = choice(`${title}: which option is correct for the candidate?`, criteria);
     } else if (f.kind === "checkbox") {
@@ -435,7 +478,7 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
   const askable = dump.fields.filter((f) => f.kind !== "file" && !resolvedInCode.has(f.id));
   // A chunk too large for JEV's context (long questions, long option lists) is halved and asked again.
   const ask = async (chunk: DumpedField[]): Promise<Record<string, Answer>> => {
-    const questions = questionsFor(chunk);
+    const questions = questionsFor(chunk, profile);
     if (!Object.keys(questions).length) return {};
     const split = async () => {
       const half = Math.ceil(chunk.length / 2);
@@ -544,7 +587,9 @@ export function planField(f: DumpedField, answer: Answer | undefined, profile: P
   }
 
   let a = answer as ChoiceAnswer;
-  if (hasChoosableOptions(f)) {
+  // A shortlisted large dropdown answers with an original option index even when the full list is too long to show.
+  const shortlistAnswer = typeof a.choice === "string" && /^o\d+$/.test(a.choice);
+  if (hasChoosableOptions(f) || shortlistAnswer) {
     if (a.choice === NONE) {
       if (f.required) return { ...base, action: "review", key: "unknown", value: null, confidence: a.confidence, note: "required but no option fits" };
       return { ...base, action: "skip", key: "leave_blank", value: null, confidence: a.confidence, note: "optional, left unselected" };

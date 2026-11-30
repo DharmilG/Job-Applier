@@ -47,6 +47,8 @@ export function githubEmailsFromData(value: unknown, domain: string, sourceUrl: 
         const name = typeof obj.name === "string" ? obj.name : typeof obj.login === "string" ? obj.login : "";
         const c = contact(email, "github_public", `github:${sourceUrl}`, sourceUrl, foundAt, 0.8);
         if (!c) continue;
+        // A commit author on a public repo is an engineer; the local part alone reads as "general".
+        if (/\/commits\b/i.test(sourceUrl) || "author" in obj || "commit" in obj) c.roleKind = "engineering";
         if (name) c.name = name.slice(0, 120);
         if (!seen.has(c.email)) { seen.add(c.email); out.push(c); }
       } else walk(child, depth + 1);

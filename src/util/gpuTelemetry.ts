@@ -39,13 +39,13 @@ export function gpuSnapshotSync(): GpuSnapshot {
 }
 
 /** Pauses briefly while the GPU is too hot, then resumes once it has cooled. */
-export async function waitForCoolGpu(opts: { maxWaitMs?: number; check?: () => Promise<number | null> } = {}): Promise<{ tempC: number | null; waitedMs: number }> {
+export async function waitForCoolGpu(opts: { maxWaitMs?: number; check?: () => Promise<number | null>; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ tempC: number | null; waitedMs: number }> {
   const started = Date.now();
-  const max = opts.maxWaitMs ?? 20_000;
+  const max = opts.maxWaitMs ?? 60_000;
   const check = opts.check ?? gpuTemperatureC;
   let temp = await check();
   while (temp !== null && temp >= JEV_LOCAL.thermalPauseC && Date.now() - started < max) {
-    await sleep(1500);
+    await (opts.sleep ?? sleep)(5000);
     temp = await check();
     if (temp !== null && temp <= JEV_LOCAL.thermalResumeC) break;
   }

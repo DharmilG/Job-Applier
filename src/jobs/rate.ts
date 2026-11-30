@@ -3,7 +3,7 @@
  * might need (speculative fan-out). Code turns the typed answers into a
  * composite score, hard skips, and human-readable reasons.
  */
-import { FIT_WEIGHTS, GRADUATION_MISMATCH_MULTIPLIER, RECENCY_FLOOR, DISCOVER, WANTS } from "../config.js";
+import { FIT_WEIGHTS, GRADUATION_MISMATCH_MULTIPLIER, RECENCY_FLOOR, DISCOVER, WANTS, jevLocal } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import { choice, noul, score, scoreToUnit } from "../jev/questions.js";
 import type { Answer, ChoiceAnswer, Questions } from "../jev/types.js";
@@ -15,6 +15,22 @@ import { hashOf, type KeyedCache } from "../util/cache.js";
 import { LEVEL_WORDS, levelRefusedByTitle, placeMultiplier, wantsOf, type Level, type Wants } from "./wants.js";
 
 const LEVELS5 = ["None", "Weak", "Partial", "Strong", "Near exact"];
+
+/** Kev-4B compresses good fresher matches into 2.2–3.1 / 4; this curve restores useful spread. */
+export const LOCAL_LEVEL_POINTS = [0, 0.2, 0.65, 1, 1] as const;
+export function calibratedUnit(scoreValue: number, levels: number): number {
+  if (!jevLocal() || levels !== LOCAL_LEVEL_POINTS.length) return scoreToUnit(scoreValue, levels);
+  const clamped = Math.min(levels - 1, Math.max(0, scoreValue));
+  const lo = Math.floor(clamped);
+  const hi = Math.min(levels - 1, lo + 1);
+  const fraction = clamped - lo;
+  const from = LOCAL_LEVEL_POINTS[lo] ?? 0;
+  const to = LOCAL_LEVEL_POINTS[hi] ?? from;
+  return Math.min(1, Math.max(0, from * (1 - fraction) + to * fraction));
+}
+
+/** An explicit Indian place in the structured location or header wins over a model's "unclear". */
+const INDIA_HEADER = /\b(india|bengaluru|bangalore|mumbai|pune|ahmedabad|gandhinagar|hyderabad|delhi ncr|delhi|gurugram|gurgaon|noida|chennai|kolkata)\b/i;
 
 /** The term criteria, worded for the candidate's own graduation year so the same code serves any class. */
 function termCriteria(gradMonth: number, gradYear: number, months?: number): Record<string, string> {
@@ -167,7 +183,8 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   const reasons: string[] = [];
 
   const codeTier = locationTier(job.locations);
-  const tier: LocationTier = codeTier !== "unclear" ? codeTier : ((c("location_tier")?.choice as LocationTier | undefined) ?? "unclear");
+  const explicitIndia = INDIA_HEADER.test(`${job.locations.join(" ")} ${job.title} ${job.company}`);
+  const tier: LocationTier = codeTier !== "unclear" ? codeTier : explicitIndia ? "india" : ((c("location_tier")?.choice as LocationTier | undefined) ?? "unclear");
 
   const regionAnswer = a("india_resident_eligible");
   let skipReason: string | null = null;
@@ -189,9 +206,9 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
     : ({ internship: 1, new_grad: 1, experienced: 0.1, other: 0.3 }[level ?? "other"] ?? 0.3);
   const termFit = ({ summer: 1, new_grad: 1, winter: 0.8, earlier: 0.3, other: 0.5 }[c("term")?.choice ?? "other"]) ?? 0.5;
   const components = {
-    stackMatch: scoreToUnit(s("stack_match")?.score ?? 0, LEVELS5.length),
-    experienceMatch: scoreToUnit(s("experience_match")?.score ?? 0, LEVELS5.length),
-    callbackLikelihood: scoreToUnit(s("callback_likelihood")?.score ?? 0, 5),
+    stackMatch: calibratedUnit(s("stack_match")?.score ?? 0, LEVELS5.length),
+    experienceMatch: calibratedUnit(s("experience_match")?.score ?? 0, LEVELS5.length),
+    callbackLikelihood: calibratedUnit(s("callback_likelihood")?.score ?? 0, 5),
     levelFit,
     termFit,
     interviewPractical: n("interview_practical"),
@@ -201,7 +218,7 @@ export function scoreFromAnswers(job: Job, answers: Record<string, Answer>, now 
   // With areas named, the area match joins the score and the weights are scaled back to a total of one.
   const area = a("area_match");
   if (wants.areas.length && area?.type === "score") {
-    const areaMatch = scoreToUnit(area.score, LEVELS5.length);
+    const areaMatch = calibratedUnit(area.score, LEVELS5.length);
     (components as Record<string, number>).areaMatch = areaMatch;
     const total = Object.values(FIT_WEIGHTS).reduce((a, b) => a + b, 0);
     base = (base + WANTS.areaWeight * areaMatch) / (total + WANTS.areaWeight);
