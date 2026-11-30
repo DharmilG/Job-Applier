@@ -14,17 +14,18 @@ import type { OutreachEntry } from "../src/sources/xSchema.js";
 
 const profile = ProfileSchema.parse(JSON.parse(readFileSync(new URL("../data/profile.example.json", import.meta.url), "utf8")));
 const project = verifiedProjectNames(profile)[0] ?? "Composable E-Commerce Platform";
-const skill = (profile.skills?.languages ?? [])[0] ?? "TypeScript";
 const entry = (over: Partial<OutreachEntry> = {}): OutreachEntry => ({
   id: "e1", tweetUrl: "https://example.invalid/1", founderHandle: "example", company: "Example Labs", domain: "example.invalid",
   sourceKind: "funded_radar", contacts: [], people: [], atsLinks: [], resumeVariant: "default", followUps: [], followUpCount: 0,
   sendStatus: "none", roleSummary: "Backend intern", status: "new", discoveredAt: "2026-11-01", updatedAt: "2026-11-01", ...over,
 });
 const blanks = (over: Partial<PlaybookBlanks> = {}): PlaybookBlanks => PlaybookBlanksSchema.parse({
-  productObservation: `I read that ${entry().company} is building a practical developer product that removes a repeated workflow problem for small engineering teams, which is exactly the kind of tooling I enjoy studying and using every day.`,
-  selectedProjectName: project,
-  relevanceLine: `Your work lines up with the backend and API experience I have built around ${skill}, node services, react interfaces and postgres storage, and I would love to apply that to a real product team where details matter and the feedback loop is short.`,
-  followupReason: "I am still interested because the role combines production backend work with a small team, which is where I do my best work and want to grow next year.",
+  companyName: "Example Labs",
+  roleTitle: "Backend Intern",
+  projectId: "composable-ecommerce",
+  skillPair: ["Node.js", "PostgreSQL"],
+  companyHook: "a practical developer platform for small engineering teams",
+  followupReason: "the role matches my backend work",
   dmBlanks: { hookLine: "Hi, I saw your hiring post and the product looks genuinely useful.", skillLine: "I build Node.js and React services and would love to share my portfolio." },
   commentDraft: "This looks like a useful product. I build backend APIs and would be glad to share my portfolio if helpful.",
   ...over,
@@ -168,7 +169,7 @@ describe("auto-research and calibrated local Kev-4B gates", () => {
     const research = vi.fn(async () => ({ companySummary: "Acme builds APIs", productNotes: "A developer platform", stackHints: "node", hiringNotes: "", sources: [], fetchedAt: "x" }));
     const result = await draftPlaybook(entry({ domain: "acme.invalid", researchBrief: undefined }), profile, {
       research, skipResearch: false,
-      deps: { exec: async () => '```json\n{"productObservation":"Acme builds a developer API.","selectedProjectName":"' + project + '","relevanceLine":"My Node work fits.","dmBlanks":{"hookLine":"Hi","skillLine":"I build APIs"},"commentDraft":"Useful product."}\n```' },
+      deps: { exec: async () => '```json\n{"companyName":"Acme","roleTitle":"Backend Intern","projectId":"composable-ecommerce","skillPair":["Node.js","PostgreSQL"],"companyHook":"a developer API platform for small engineering teams","dmBlanks":{"hookLine":"Hi","skillLine":"I build APIs"},"commentDraft":"Useful product."}\n```' },
     });
     expect(research).toHaveBeenCalledWith("acme.invalid");
     expect(result.ok).toBe(true);

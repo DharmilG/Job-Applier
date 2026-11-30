@@ -6,17 +6,18 @@ import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutc
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
 import { researchCompany } from "./research.js";
 import { mutateOutreach } from "../sources/xDiscover.js";
-import { scrubPlaybook } from "./playbookEval.js";
+import { stripNoise } from "./playbook.js";
 
 const PRIORITY: Record<string, number> = { founder: 0, hiring: 1, hr: 2, engineering: 3, general: 4 };
 const pickContact = (entry: OutreachEntry): PublicContact | undefined =>
   [...entry.contacts].sort((a, b) => (PRIORITY[a.roleKind] ?? 5) - (PRIORITY[b.roleKind] ?? 5))[0];
 
 const SYSTEM = [
-  "Fill only the JSON blanks. Never invent a company fact, metric, project, skill or employer.",
-  "productObservation must come only from the supplied research brief or funding note.",
-  "selectedProjectName must be one of the supplied verified project names, exactly as written.",
-  "One concise sentence per blank. Plain English, no hype, no greetings, no sign-offs.",
+  "Fill only the JSON slots. Never invent a company fact, metric, project, skill or employer.",
+  "companyHook must describe the company from the supplied companyFacts only, never a Wikipedia definition.",
+  "projectId must be one of the supplied availableProofIds, exactly as written.",
+  "skillPair must be two skills from the supplied verifiedSkills.",
+  "Plain words only: no greetings, no sign-offs, no em-dashes, no markdown fences, no ellipses.",
 ].join("\n");
 
 export type PlaybookDraftResult =
@@ -50,11 +51,6 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   const slots = deterministicSlots(target, profile, contact);
   const verified = verifiedProjectNames(profile);
   // Exact tech per project, so the model cannot attach an unverified tool to a project.
-  const projectStacks = Object.fromEntries(profile.projects.map((p) => {
-    const text = (p.bullets ?? []).join(" ").toLowerCase();
-    const stack = slots.verifiedSkills.filter((s) => text.includes(s.toLowerCase()) || text.includes(s.split(".")[0]?.toLowerCase() ?? ""));
-    return [p.name, stack.slice(0, 6)];
-  }));
   const postSnippet = [target.roleSummary, target.dmMethod, target.replySnippet].filter(Boolean).join(" | ").slice(0, 400);
   if (!target.researchBrief && !target.funding && !postSnippet) {
     return { ok: false, reason: "no verified company context: add a research brief, funding note, or post snippet", template };
@@ -67,32 +63,37 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     verifiedSnippet: postSnippet,
     verifiedSkills: slots.verifiedSkills,
     verifiedProjects: verified,
-    verifiedProjectStacks: projectStacks,
+    availableProofIds: slots.proofs.map((p) => p.id),
     allowedTemplates: [template],
   };
   const prompt = JSON.stringify({
-    task: "Fill the outreach playbook blanks as JSON. Reply with one JSON object and nothing else.",
+    task: "Fill the outreach playbook slots as JSON. Reply with one JSON object and nothing else.",
     outputShape: {
-      productObservation: "string, 5-14 words, or empty string",
-      selectedProjectName: "exact string from companyFacts.verifiedProjects, never empty",
-      relevanceLine: "string, one or two sentences",
-      followupReason: "string or empty string",
+      companyName: "clean proper-cased company name, 2-32 characters",
+      roleTitle: "clean engineering title, 2-5 words, 6-32 characters",
+      projectId: "exact id from companyFacts.availableProofIds",
+      skillPair: ["skill1", "skill2"],
+      companyHook: "string, 6-14 words",
+      followupReason: "string, 6-14 words",
       dmBlanks: { hookLine: "string", skillLine: "string" },
       commentDraft: "string or empty string",
     },
     example: {
-      productObservation: "a practical developer platform for small teams",
-      selectedProjectName: verified[0] ?? "Composable E-Commerce Platform",
-      relevanceLine: "I have built backend services with node, typescript and postgresql, which is the kind of work your team needs.",
-      followupReason: "",
+      companyName: state.company,
+      roleTitle: "Backend Engineer",
+      projectId: slots.proofs[0]?.id ?? "",
+      skillPair: slots.verifiedSkills.slice(0, 2),
+      companyHook: "a practical developer platform for small engineering teams",
+      followupReason: "the role matches my backend work",
       dmBlanks: { hookLine: "Hi, I saw your hiring post.", skillLine: "I build backend services with Node.js." },
       commentDraft: "",
     },
     rules: [
-      "selectedProjectName MUST be copied exactly from companyFacts.verifiedProjects.",
+      "projectId MUST be copied exactly from companyFacts.availableProofIds.",
+      "skillPair MUST contain two skills from companyFacts.verifiedSkills.",
+      "companyName and roleTitle are clean words only: no URLs, no '#', no '{' '}', no '...', no 'as a', no trailing city name.",
       "Never invent a project, tool, metric, employer or company fact.",
-      "Every value must be a plain string; never null, never an object.",
-      "No greetings, sign-offs or markdown fences in the values.",
+      "No em-dashes, no greetings, no sign-offs, no markdown fences in any value.",
     ],
     companyFacts: state,
   });
@@ -106,44 +107,39 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   }, opts.deps ?? {});
 
   if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome, providerErrors: outcome.providerErrors };
+  const providerErrors: ProviderError[] = [];
 
   let blanks = outcome.value as PlaybookBlanks;
-  // One targeted retry when a blank the email actually renders came back empty.
-  const needsRetry = !blanks.relevanceLine.trim()
-    || (!blanks.productObservation.trim() && !["role_hiring", "referral", "followup"].includes(template));
-  if (needsRetry) {
+  // One targeted retry only for a blank the template actually renders.
+  const mustRetry = (template === "founder_startup" || template === "dm" || template === "freelance_client") && !blanks.companyHook.trim();
+  if (mustRetry || (template === "followup" && !blanks.followupReason.trim())) {
     const retry = await writeWithFallback({
-      prompt: `${prompt}\nCORRECTION: some blanks came back empty. Fill relevanceLine with one or two sentences connecting the verified stack to the company's work, and productObservation with a short 5-14 word phrase from companyFacts. Never empty.`,
+      prompt: `${prompt}\nCORRECTION: a required blank came back empty. Fill ${mustRetry ? "companyHook with a 6-14 word plain-English phrase about the company's product, from companyFacts only" : "followupReason with a 6-14 word genuine reason"} and never leave it empty.`,
       system: SYSTEM, schema: PlaybookBlanksSchema, policy: opts.policy, meta: { purpose: "log", jobId: entry.id },
     }, opts.deps ?? {});
     if (retry.ok) blanks = retry.value as PlaybookBlanks;
   }
-  if (!blanks.productObservation.trim() && (template === "role_hiring" || template === "referral" || template === "followup")) {
-    // These templates never render productObservation; a short factual stand-in is harmless.
-    blanks = { ...blanks, productObservation: "the engineering work described in the posting" };
-  } else if (!blanks.productObservation.trim()) {
-    const retry = await writeWithFallback({
-      prompt: `${prompt}\nCORRECTION: productObservation was empty. Return it as a short 5-14 word phrase from companyFacts only, never empty.`,
-      system: SYSTEM, schema: PlaybookBlanksSchema, policy: opts.policy, meta: { purpose: "log", jobId: entry.id },
-    }, opts.deps ?? {});
-    if (retry.ok) blanks = retry.value as PlaybookBlanks;
-    else return { ok: false, reason: "writer returned an empty productObservation twice", template, outcome: retry, providerErrors: retry.ok ? [] : retry.providerErrors };
+  if (!blanks.companyHook.trim() && (template === "founder_startup" || template === "dm" || template === "freelance_client")) {
+    // No verified hook means no honest opening sentence: hold rather than render a broken email.
+    return { ok: false, reason: "no verified company hook for the founder template, holding", template, outcome, providerErrors };
   }
-  // The model's project choice is honoured only when it names a real profile project.
-  // Otherwise code picks the first verified project: nothing is ever invented.
-  const chosen = verified.find((p) => p.toLowerCase() === blanks.selectedProjectName.trim().toLowerCase()) ?? verified[0];
-  if (!chosen) return { ok: false, reason: "the profile lists no verifiable project", template, outcome };
-  const canonical: PlaybookBlanks = { ...blanks, selectedProjectName: chosen };
+  // An unverifiable project or skill is replaced deterministically by the best stack match:
+  // nothing is invented and no blank is ever left empty.
+  const canonical: PlaybookBlanks = blanks;
   const rendered = renderPlaybookOutreach(template, slots, canonical);
+  // A template with a blank it cannot fill honestly is held, never rendered half-written.
+  if (rendered.incomplete) {
+    return { ok: false, reason: `incomplete ${template} render, holding`, template, outcome, providerErrors };
+  }
   const draft: EmailDraft = {
     subject: rendered.subject,
-    body: scrubPlaybook(rendered.body),
+    body: stripNoise(rendered.body),
     kind: template === "followup" ? "followup" : "initial",
     createdAt: (opts.now ?? (() => new Date()))().toISOString(),
     approved: false,
     templateUsed: template,
     writerUsed: outcome.provider,
-    selectedProject: chosen,
+    selectedProject: slots.proofs.find((p) => p.id === canonical.projectId)?.name ?? slots.proofs[0]?.name ?? "",
     dmDraft: rendered.dmDraft,
     commentDraft: rendered.commentDraft,
   };

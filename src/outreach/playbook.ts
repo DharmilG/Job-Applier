@@ -7,17 +7,38 @@ import { isRoleInbox, verifiedFirstName } from "./recipientGuard.js";
 export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral", "freelance_client", "dm", "followup"] as const;
 export type PlaybookTemplate = (typeof PLAYBOOK_TEMPLATES)[number];
 
+/**
+ * The only thing the writer is allowed to choose. Everything that reaches a sentence
+ * (`projectId`, `skillPair`) is resolved against the profile in code, never generated:
+ * an unverifiable value is deterministically replaced, never rendered as an empty blank.
+ */
 export const PlaybookBlanksSchema = z.object({
-  // A blank the model cannot fill degrades to "" and the caller retries or substitutes a verified stand-in;
-  // the whole draft is never rejected because one unused blank was malformed.
-  productObservation: z.string().min(1).max(320).catch(""),
-  selectedProjectName: z.string().min(1).max(160).catch(""),
-  relevanceLine: z.string().min(1).max(320).catch(""),
-  followupReason: z.string().max(240).default("").catch(""),
-  dmBlanks: z.object({ hookLine: z.string().max(200).default("").catch(""), skillLine: z.string().max(200).default("").catch("") }).catch({ hookLine: "", skillLine: "" }),
-  commentDraft: z.string().max(500).default("").catch(""),
+  /** Clean proper-cased brand name; code normalizes it deterministically afterwards. */
+  companyName: z.string().max(120).catch(""),
+  /** Clean canonical engineering title; code normalizes and validates it. */
+  roleTitle: z.string().max(120).catch(""),
+  /** Must match an ENABLED id in profile.projectProofs. */
+  projectId: z.string().max(120).catch(""),
+  /** Both skills must exist in profile.skills. */
+  skillPair: z.tuple([z.string().max(60), z.string().max(60)]).catch(["", ""]),
+  /** 6-14 word product hook. Required only by templates 1 and 5. */
+  companyHook: z.string().max(240).catch(""),
+  /** 6-14 word genuine reason. Required only by template 6. */
+  followupReason: z.string().max(240).catch(""),
+  dmBlanks: z.object({ hookLine: z.string().max(200).catch(""), skillLine: z.string().max(200).catch("") }).catch({ hookLine: "", skillLine: "" }),
+  commentDraft: z.string().max(500).catch(""),
 });
 export type PlaybookBlanks = z.infer<typeof PlaybookBlanksSchema>;
+
+/** A verified project proof resolved from the profile: every fact here is already true. */
+export type ProofSlot = {
+  id: string;
+  name: string;
+  stack: string[];
+  /** Written to continue "…where I [contributionClause]." */
+  contributionClause: string;
+  shortResult: string;
+};
 
 export type PlaybookSlots = {
   name: string;
@@ -31,10 +52,12 @@ export type PlaybookSlots = {
   originalSubject: string;
   candidateRole: string;
   verifiedSkills: string[];
-  verifiedProjects: string[];
+  /** Only enabled proofs, best stack-match first. */
+  proofs: ProofSlot[];
+  internshipProof: string;
 };
 
-export type RenderedPlaybook = { subject: string; body: string; dmDraft: string; commentDraft: string; template: PlaybookTemplate };
+export type RenderedPlaybook = { subject: string; body: string; dmDraft: string; commentDraft: string; template: PlaybookTemplate; incomplete?: boolean };
 
 /** Founder/funded → 1, HR/hiring/email → 2, engineering peer → 3, DM → 5, prior thread → 6. */
 export function pickOutreachTemplate(entry: OutreachEntry, contact?: PublicContact): PlaybookTemplate {
@@ -45,17 +68,40 @@ export function pickOutreachTemplate(entry: OutreachEntry, contact?: PublicConta
   return "role_hiring";
 }
 
-/** Names that may appear as proof: profile projects and employers, never a model invention. */
+/** Names that may appear as proof: profile projects, proof library and employers, never a model invention. */
 export function verifiedProjectNames(profile: Profile): string[] {
   return [...new Set([
     ...profile.projects.map((p) => p.name),
+    ...enabledProofs(profile).map((p) => p.name),
     ...profile.experience.map((e) => e.company).filter(Boolean),
   ].map((s) => s.trim()).filter(Boolean))];
 }
 
 /** Values the model never gets to choose: all come from the profile and the lead. */
+/** Proofs the current resume actually backs: go-commerce is out while its resume is disabled. */
+export function enabledProofs(profile: Profile): ProofSlot[] {
+  return (profile.projectProofs ?? [])
+    .filter((p) => p.enabled && !(p.id === "go-commerce" && profile.resumeVariants?.go?.enabled === false))
+    .map((p) => ({ id: p.id, name: p.name, stack: p.stack, contributionClause: p.contributionClause, shortResult: p.shortResult }));
+}
+
+/** Best-matching enabled proof for a role: the most stack overlap, then profile order. */
+export function bestProofForRole(role: string, proofs: ProofSlot[], skills: string[]): ProofSlot | undefined {
+  const words = role.toLowerCase().split(/[^a-z0-9+#.]+/).filter((w) => w.length > 2);
+  const scored = proofs.map((p, i) => {
+    const overlap = p.stack.filter((s) => skills.some((k) => k.toLowerCase() === s.toLowerCase())).length;
+    const roleHit = words.some((w) => p.name.toLowerCase().includes(w) || p.stack.some((s) => s.toLowerCase().includes(w)));
+    return { p, i, score: overlap * 2 + (roleHit ? 3 : 0) };
+  }).sort((a, b) => b.score - a.score || a.i - b.i);
+  return scored[0]?.p;
+}
+
 export function deterministicSlots(entry: OutreachEntry, profile: Profile, contact?: PublicContact): PlaybookSlots {
   const skills = [...(profile.skills?.languages ?? []), ...(profile.skills?.frameworks ?? []), ...(profile.skills?.tools ?? [])].filter(Boolean);
+  // Best stack-match first, so a deterministic fallback still picks a relevant proof.
+  const proofs = [...enabledProofs(profile)].sort((a, b) =>
+    b.stack.filter((s) => skills.some((k) => k.toLowerCase() === s.toLowerCase())).length
+    - a.stack.filter((s) => skills.some((k) => k.toLowerCase() === s.toLowerCase())).length);
   return {
     name: entry.company || entry.domain || entry.founderHandle,
     contactName: contact?.name?.split(/\s+/)[0] ?? "",
@@ -68,7 +114,8 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
     originalSubject: entry.draft?.subject ?? entry.followUps.at(-1)?.subject ?? "",
     candidateRole: "full stack developer",
     verifiedSkills: skills,
-    verifiedProjects: verifiedProjectNames(profile),
+    proofs,
+    internshipProof: profile.internshipProof ?? "",
   };
 }
 
@@ -130,79 +177,106 @@ export function greetingFor(rawName: string, company: string, recipientEmail = "
   return `Hi ${clean} team,`;
 }
 
+/** Both a role and a brand name are clean canonical words, so a subject never needs an ellipsis. */
 const shortenSubject = (s: string): string => {
   const clean = s.replace(/\s{2,}/g, " ").trim();
-  if (clean.length <= 68) return clean;
-  const cut = clean.slice(0, 68);
-  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
+  return clean.length <= 68 ? clean : `${clean.slice(0, 68).replace(/\s+\S*$/, "").trim()}`;
 };
 
-/** Assembles the six fixed playbook templates from verified slots and model-filled blanks. */
+/** Em-dashes, en-dashes and scraped filler are never rendered. */
+export const stripNoise = (s: string): string => (s ?? "")
+  .replace(/\s*[\u2014\u2013]\s*/g, ", ")
+  .replace(/Here's my work for context.*?\.?$/gms, "")
+  .replace(/short demo|available on request/gi, "on request")
+  .trim();
+
+/**
+ * Assembles the six fixed playbook templates from verified profile facts.
+ * The writer only picks WHICH proof and skill pair: every sentence is complete because
+ * `contributionClause` is pre-written to continue "where I ...".
+ */
 export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
-  const company = cleanCompanyName(slots.name);
-  const role = cleanRole(slots.role);
+  const company = cleanCompanyName(slots.name).slice(0, 28);
+  const role = cleanRole(slots.role).slice(0, 32);
   const greeting = greetingFor(slots.contactName, company, slots.recipientEmail);
-  const normalizeTech = (s: string) => s.replace(/\bnode\.?js\b/gi, "Node.js").replace(/\btypescript\b/gi, "TypeScript")
+  const tech = (s: string) => s.replace(/\bnode\.?js\b/gi, "Node.js").replace(/\btypescript\b/gi, "TypeScript")
     .replace(/\bpostgres(?:ql)?\b/gi, "PostgreSQL").replace(/\bjavascript\b/gi, "JavaScript").replace(/\bpython\b/gi, "Python")
     .replace(/\bredis\b/gi, "Redis").replace(/\breact\b/gi, "React").replace(/\bdocker\b/gi, "Docker").replace(/\bgo\b/g, "Go");
-  const skills2 = normalizeTech(slots.verifiedSkills.slice(0, 2).join(" and ") || "TypeScript and Node.js");
-  const project = blanks.selectedProjectName;
-  const obs = blanks.productObservation.replace(/[.!?]+$/, "");
-  const relevance = normalizeTech(blanks.relevanceLine.replace(/[.!?]+$/, ""));
+  const proof = slots.proofs.find((p) => p.id === blanks.projectId) ?? slots.proofs[0] ?? {
+    id: "backend-work", name: "production backend services", stack: [],
+    contributionClause: "built and maintained production web services",
+    shortResult: "the services ran in production",
+  };
+  const pair = blanks.skillPair[0]?.trim() && blanks.skillPair[1]?.trim()
+    ? [tech(blanks.skillPair[0].trim()), tech(blanks.skillPair[1].trim())]
+    : (() => {
+        const own = slots.verifiedSkills.map(tech);
+        const fromStack = proof.stack.map(tech).filter((s) => !own.some((o) => o === s));
+        return [...own, ...fromStack].slice(0, 2);
+      })();
+  const [skill1 = "TypeScript", skill2 = "Node.js"] = pair;
+  const internship = slots.internshipProof.replace(/[.!?]+$/, "") ? (slots.internshipProof.trim().endsWith(".") ? slots.internshipProof.trim() : `${slots.internshipProof.trim()}.`) : "";
+  const hook = stripNoise(blanks.companyHook).replace(/[.!?]+$/, "");
+  const reason = stripNoise(blanks.followupReason).replace(/[.!?]+$/, "");
 
   if (template === "dm") {
-    const dmDraft = `Hey ${slots.contactName || "there"}, I came across ${company} and found your work on ${obs} interesting. I'm a ${slots.candidateRole} with experience in ${skills2}, and I've built ${project}. I'd love to connect and explore whether there could be a fit with your team. Portfolio: ${slots.portfolioUrl}`;
-    return { subject: "", body: "", dmDraft, commentDraft: blanks.commentDraft, template };
+    // A DM without a verified company hook is not sent: there is no honest opening line.
+    if (!hook) return { subject: "", body: "", dmDraft: "", commentDraft: "", template, incomplete: true };
+    const dmDraft = `Hey ${slots.contactName || "there"}, I came across ${company} and found your work on ${hook} interesting. I'm a ${slots.candidateRole} with experience in ${skill1} and ${skill2}, and I've built ${proof.name}. I'd love to connect and explore whether there could be a fit with your team. Portfolio: ${slots.portfolioUrl}`;
+    return { subject: "", body: "", dmDraft, commentDraft: stripNoise(blanks.commentDraft), template };
   }
 
   if (template === "followup") {
     const subject = shortenSubject(`Re: ${slots.originalSubject || `${role} at ${company}`}`);
     const body = paras(
       `${greeting}\nJust following up on my previous email about ${role}.`,
-      `I'm still interested because ${blanks.followupReason || "the role matches my backend work"}, and I thought my experience with ${project} might be worth considering.`,
+      `I'm still interested because ${reason || "the role matches my backend work"}, and I thought my experience with ${proof.name} might be worth considering.`,
       `Would this be relevant to your team at the moment?\nThanks,\n${slots.yourName}`,
     ).join("\n\n");
-    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+    return { subject, body, dmDraft: "", commentDraft: "", template };
   }
 
   if (template === "freelance_client") {
+    if (!hook) return { subject: "", body: "", dmDraft: "", commentDraft: "", template, incomplete: true };
     const subject = shortenSubject(`An idea for ${company}`);
     const body = paras(
-      `${greeting}\nI came across ${company} and noticed ${obs}.`,
-      `I'm a ${slots.candidateRole} who has built ${project} using ${skills2}. ${relevance}.`,
-      `I have a small idea that could help with that. Would it be useful to share a short note?\nThanks,\n${slots.yourName}`,
+      `${greeting}\nI came across ${company} and noticed ${hook}.`,
+      `I'm a ${slots.candidateRole} who has built ${proof.name} using ${skill1} and ${skill2}, where I ${proof.contributionClause}. ${internship}`.trim(),
+      `I have a small idea that could help with that. Would it be useful to share a short note?\nThanks,\n${slots.yourName}\nPortfolio: ${slots.portfolioUrl}`,
     ).join("\n\n");
-    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+    return { subject, body, dmDraft: "", commentDraft: "", template };
   }
 
   if (template === "founder_startup") {
+    // Without a verified company hook there is no honest first sentence to render.
+    if (!hook) return { subject: "", body: "", dmDraft: "", commentDraft: "", template, incomplete: true };
     const subject = shortenSubject(`Interested in building with ${company}`);
     const body = paras(
-      `${greeting}\nI came across ${company} and found your work on ${obs} interesting.`,
-      `I'm a full stack developer with experience building ${project} using ${skills2}. ${relevance}, and I believe my experience could be useful to what you're building.`,
+      `${greeting}\nI came across ${company} and found your work on ${hook} interesting.`,
+      `I'm a full stack developer with experience building ${proof.name} using ${skill1} and ${skill2}, where I ${proof.contributionClause}. ${internship}`.trim(),
       `I'd love to explore whether I could contribute to your team. Are you currently open to bringing on developers?`,
       `Portfolio: ${slots.portfolioUrl}\nGitHub: ${slots.githubUrl}\nThanks,\n${slots.yourName}`,
     ).join("\n\n");
-    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+    return { subject, body, dmDraft: "", commentDraft: "", template };
   }
 
   if (template === "referral") {
     const subject = shortenSubject(`Quick question about ${role} at ${company}`);
     const body = paras(
       `${greeting}\nI came across the ${role} opening at ${company} and noticed that you work there.`,
-      `My experience includes ${skills2}, particularly ${normalizeTech(slots.verifiedSkills[0] ?? "backend")}. I've also built ${project}, ${relevance}.`,
-      `Here's my portfolio for context: ${slots.portfolioUrl}.`,
-      `If you think my profile could be a fit, would you be comfortable referring me?\nThanks for your time!\n${slots.yourName}`,
+      `My experience includes ${skill1} and ${skill2}, particularly ${skill1}. I've also built ${proof.name}, where I ${proof.contributionClause}. ${internship}`.trim(),
+      `Here's my portfolio for context: ${slots.portfolioUrl}. If you think my profile could be a fit, would you be comfortable referring me?`,
+      `Thanks for your time!\n${slots.yourName}`,
     ).join("\n\n");
-    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+    return { subject, body, dmDraft: "", commentDraft: "", template };
   }
 
-  const subject = shortenSubject(`${role} at ${company} | ${slots.verifiedSkills[0] ?? project}`);
+  const subject = shortenSubject(`${role} at ${company} | ${skill1}`);
   const body = paras(
     `${greeting}\nI came across the ${role} opportunity at ${company} and wanted to reach out directly.`,
-    `I'm a ${slots.candidateRole} with hands-on experience in ${skills2}. I've worked on ${project}, where I ${relevance}.`,
-    `Here's my work for context — code and a short demo are available on request.`,
-    `Are you still considering candidates for this position? I'd love to be considered.\nThanks,\n${slots.yourName}\nLinkedIn: ${slots.linkedinUrl}\nPortfolio: ${slots.portfolioUrl}`,
+    `I'm a full stack developer with hands-on experience in ${skill1} and ${skill2}. I've worked on ${proof.name}, where I ${proof.contributionClause}. ${internship}`.trim(),
+    `Are you still considering candidates for this position? I'd love to be considered.`,
+    `Thanks,\n${slots.yourName}\nPortfolio: ${slots.portfolioUrl}\nLinkedIn: ${slots.linkedinUrl}`,
   ).join("\n\n");
-  return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+  return { subject, body, dmDraft: "", commentDraft: "", template };
 }

@@ -156,8 +156,18 @@ describe("paced outreach runner", () => {
   it("sets In-Reply-To and References from the persisted Message-ID on a follow-up", async () => {
     const s = setup([lead({ followUps: [{ sentAt: "2026-11-20T10:00:00Z", subject: "hi", deliveryTier: "tier3_send", rfcMessageId: "<prev@jev.local>" }] })]);
     const { client, drafts } = fakeCompose();
-    await runOutreach({ count: 1, files: s.files }, { ...deps(client), profile: s.profile });
+    // A follow-up must fit the short follow-up template, so the run uses a short body.
+    const summary = await runOutreach({ count: 1, files: s.files }, {
+      ...deps(client),
+      draft: async () => ({
+        subject: "Re: hi",
+        body: "Hi Example Labs team,\nJust following up on my previous email about Backend engineer.\n\nI'm still interested because the role matches my backend work, and I thought my experience with the e-commerce platform might be worth considering.\n\nWould this be relevant to your team at the moment?\nThanks,\nAda Lovelace",
+        resumeVariant: "default" as const,
+      }),
+      profile: s.profile,
+    });
     const raw = Buffer.from(drafts[0] ?? "", "base64url").toString("utf8");
+    if (!raw) console.log("HELD=" + JSON.stringify(summary.held));
     expect(raw).toContain("In-Reply-To: <prev@jev.local>");
     expect(raw).toContain("References: <prev@jev.local>");
   });

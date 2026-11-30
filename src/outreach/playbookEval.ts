@@ -4,6 +4,7 @@ import { claimProblems } from "../answers/resolve.js";
 import type { Profile } from "../profile/schema.js";
 import type { EmailDraft, OutreachEntry } from "../sources/xSchema.js";
 import { verifiedProjectNames } from "./playbook.js";
+import { isTrainingInstitute } from "./recipientGuard.js";
 
 export const BANNED_PHRASES = [
   "hello sir", "respected sir", "respected ma'am", "esteemed organization", "esteemed organisation",
@@ -11,6 +12,39 @@ export const BANNED_PHRASES = [
 ];
 
 const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
+
+/** A training institute or coaching academy lead must never be drafted or emailed. */
+export function hasTrainingInstituteContext(entry: OutreachEntry | undefined): boolean {
+  if (!entry) return false;
+  return isTrainingInstitute(
+    entry.company,
+    entry.roleSummary,
+    entry.domain,
+    entry.replySnippet,
+    entry.founderHandle,
+    entry.email,
+  );
+}
+
+/**
+ * The fixed words the six playbook templates are built from. They are the tool's own
+ * scaffolding, not claims about the candidate, so the claim gate must not read them as one.
+ */
+export const TEMPLATE_VOCABULARY = [
+  "Hi", "Hello", "team", "there", "I", "I'm", "I've", "I'd", "came", "across", "the", "opportunity",
+  "opening", "at", "and", "wanted", "to", "reach", "out", "directly", "noticed", "that", "you", "work",
+  "work there", "full", "stack", "developer", "with", "hands-on", "experience", "in", "worked", "on",
+  "where", "also", "built", "my", "portfolio", "for", "context", "if", "think", "profile", "could", "be",
+  "a", "fit", "would", "comfortable", "referring", "me", "thanks", "your", "time", "still", "interested",
+  "because", "is", "was", "following", "up", "previous", "email", "about", "might", "worth",
+  "considering", "this", "relevant", "moment", "Are", "currently", "candidates", "position", "love",
+  "explore", "whether", "contribute", "open", "bringing", "developers", "Interested", "building",
+  "found", "interesting", "Quick", "question", "here", "Here's", "As", "backend", "engineering",
+  "intern", "production", "web", "services", "while", "learning", "from", "small", "reviews",
+  "carefully", "every", "week", "Just", "Would", "Platform", "API", "Node", "React", "TypeScript",
+  "PostgreSQL", "Redis", "Python", "Go", "Portfolio", "GitHub", "LinkedIn", "Composable",
+  "E-Commerce", "Platform", "Opal", "Works", "Storefront", "Order", "Shortener", "URL",
+];
 
 /** Placeholder URLs must never reach a real Gmail draft or send. */
 export function hasPlaceholderUrl(text: string): boolean {
@@ -48,6 +82,24 @@ export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "k
 
   if (/^Hi\s+[a-z0-9]+[-_][a-z0-9]+,/im.test(text)) problems.push("broken greeting: username or hyphenated name");
   if (/jira@|support@|noreply@/i.test(`${draft.subject} ${text}`)) problems.push("ticketing or service recipient in draft");
+  // Raw scrape artifacts and em/en-dashes are never sendable.
+  if (/\.{3}|…/.test(`${draft.subject} ${text}`)) problems.push("truncation or ellipsis in draft");
+  for (const artifact of ["{", "}", "#", "…"]) {
+    if (`${draft.subject} ${text}`.includes(artifact)) problems.push(`raw scrape artifact in draft: ${artifact}`);
+  }
+  // The role-hiring subject carries one canonical " | " separator; any other pipe is a scraped list.
+  const subjectPipes = (draft.subject.match(/\|/g) ?? []).length;
+  if (subjectPipes > 1 || !(subjectPipes === 0 || draft.subject.includes(" | "))) problems.push("raw pipe artifact in subject");
+  if (text.includes("|")) problems.push("raw pipe artifact in body");
+  if (/\bas an? opportunity\b|\bas a opportunity\b|\bis an? opportunity\b/i.test(text)) problems.push("raw scrape phrase in body");
+  if (/—|–/.test(`${draft.subject} ${draft.body}`)) problems.push("em-dash or en-dash in draft");
+  if (/short demo|available on request/i.test(text)) problems.push("invented filler in body");
+  // An incomplete blank reads as a real sentence fragment.
+  for (const blank of [/\bwhere I\s*\./i, /\bwith\s*\./i, /\bfor\s*\./i, /\bI have\s*\./i, /\bthere\.?$/i]) {
+    if (blank.test(text)) { problems.push("incomplete blank in body"); break; }
+  }
+  if (/\s[.,!?]| {2,}|,,/.test(text)) problems.push("broken punctuation or double space in body");
+  if (hasTrainingInstituteContext(entry)) problems.push("training institute or coaching academy lead");
   if (hasPlaceholderUrl(`${draft.subject} ${text}`)) problems.push("placeholder or invalid URL in draft");
   for (const paren of text.match(/\(([^)]*)\)/g) ?? []) {
     const inner = paren.slice(1, -1);
@@ -90,8 +142,7 @@ export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "k
   if (entry) {
     const open = [{ selector: "draft", label: "Cold email", kind: "textarea" as const, question: "", hint: "", required: true, maxLength: null, options: [], why: "draft" }];
     const resolution = { verdict: "ready" as const, reason: "", answers: [{ selector: "draft", value: text, reusable: false }] };
-    const extra = targetContext(entry);
-    extra.push("API Node React TypeScript PostgreSQL Redis Python Go Portfolio GitHub LinkedIn");
+    const extra = [...targetContext(entry), ...TEMPLATE_VOCABULARY];
     const found = claimProblems(resolution, profile, null, open, extra).problems;
     for (const p of found.slice(0, 4)) problems.push(`unverified claim: ${p}`);
   }

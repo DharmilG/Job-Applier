@@ -118,7 +118,7 @@ export type Analytics = {
   } | null;
   gpu: { tempC: number | null; vramUsedMiB: number | null; vramTotalMiB: number | null; utilPct: number | null; sampledAt: string };
   draftEval: {
-    at: string; evaluated: number; ready: number; passRate: Record<string, number>; overallReadyRate: number;
+    at: string; evaluated: number; ready: number; autoSendReady: number; passRate: Record<string, number>; overallReadyRate: number;
     details: { id: string; checks: Record<string, boolean>; failures: string[] }[];
   } | null;
 };

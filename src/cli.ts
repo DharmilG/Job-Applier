@@ -403,7 +403,7 @@ program
   .description("Read local run analytics and inline feedback against the labeled gold set")
   .option("--json", "print the analytics as JSON")
   .option("--emails", "run the email-discovery waterfall against the local gold set")
-  .option("--drafts", "evaluate every drafted lead across 7 recipient/prose/MIME/Kev checks")
+  .option("--drafts", "evaluate every drafted lead across the 8 hard auto-send readiness checks")
   .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean }) => {
     if (o.emails) {
       const summary = await runEmailEval(loadEmailEvalSet());
@@ -426,7 +426,9 @@ program
     for (const [source, row] of Object.entries(a.outreach.bySource)) {
       console.log(`  ${source}: ${row.total} leads · replied ${row.replies} (${Math.round(row.replyRate * 100)}%) · bounced ${row.bounced} (${Math.round(row.bounceRate * 100)}%)`);
     }
-    console.log(a.draftEval ? `Draft eval: ${a.draftEval.evaluated} drafted · ${Math.round(a.draftEval.overallReadyRate * 100)}% ready (7 checks)` : "Draft eval: no run yet (npx jev eval --drafts)");
+    console.log(a.draftEval
+      ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.ready} ready (${Math.round(a.draftEval.overallReadyRate * 100)}%) · ${a.draftEval.autoSendReady} auto-send ready (8 checks)`
+      : "Draft eval: no run yet (npx jev eval --drafts)");
   });
 
 program
@@ -801,7 +803,7 @@ program
     if (action === "clean") {
       const s = cleanOutreach();
       if (o.json) return console.log(JSON.stringify(s, null, 2));
-      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.garbledRemoved} garbled names · ${s.megaCapRemoved} mega-cap · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
+      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.garbledRemoved} garbled names · ${s.megaCapRemoved} mega-cap · ${s.trainingRemoved} training institutes · ${s.brokenDraftsCleared} broken drafts · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
     }
     if (action === "list") {
       const leads = loadOutreach().entries;

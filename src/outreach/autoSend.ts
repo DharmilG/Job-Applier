@@ -193,16 +193,19 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     if (!entry.draft?.subject || !entry.draft.body) {
       try {
         const made = await draftFn(entry);
+        // A follow-up is stored as one, so the short-template word band is applied to it.
+        const isFollowUp = entry.followUps.some((f) => f.deliveryTier === "tier3_send");
+        const stored = { ...made, kind: isFollowUp ? ("followup" as const) : ("initial" as const), createdAt: now().toISOString(), approved: autoSendEnabled };
         mutateOutreach((list) => {
           const e = list.entries.find((x) => x.id === entry.id);
           if (e) {
-            e.draft = { ...made, kind: "initial", createdAt: now().toISOString(), approved: autoSendEnabled };
+            e.draft = stored;
             e.resumeVariant = made.resumeVariant;
             e.updatedAt = now().toISOString();
           }
           return list.entries;
         }, files.outreach);
-        entry.draft = { ...made, kind: "initial", createdAt: now().toISOString(), approved: autoSendEnabled };
+        entry.draft = stored;
         summary.drafted++;
       } catch (err) {
         summary.held.push({ id: entry.id, reason: err instanceof Error ? err.message : String(err) });
@@ -243,7 +246,7 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     if (files.outreach) deliverFiles.outreach = files.outreach;
     if (files.csv) deliverFiles.csv = files.csv;
     if (files.policy) deliverFiles.policy = files.policy;
-    const deliverDeps: { compose: ComposeClient; now: () => Date; store?: SecretStore } = { compose, now };
+    const deliverDeps: { compose: ComposeClient; now: () => Date; store?: SecretStore; profile?: ReturnType<typeof loadProfile> } = { compose, now, profile };
     if (deps.store) deliverDeps.store = deps.store;
     // Only a previously SENT message is a real thread. A stored rfcMessageId alone proves nothing:
     // carrying it on an initial draft made Gmail reject it and bypassed the idempotency guard.

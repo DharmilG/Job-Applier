@@ -5,7 +5,7 @@ import { filterContactsForDomain } from "./deepContacts.js";
 import { isAggregator } from "../sources/xDiscover.js";
 import { loadOutreach, mutateOutreach, mutateWatchlist, saveOutreachCsv } from "../sources/xDiscover.js";
 import { profileNameFromUrl } from "./findContacts.js";
-import { isHardBlocked } from "./recipientGuard.js";
+import { isHardBlocked, isTrainingInstitute } from "./recipientGuard.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
 
 export type CleanSummary = {
@@ -19,6 +19,8 @@ export type CleanSummary = {
   botsRemoved: number;
   garbledRemoved: number;
   megaCapRemoved: number;
+  trainingRemoved: number;
+  brokenDraftsCleared: number;
 };
 
 const PEDIGREE = /^former\s+\w+\s*|^nov vc\s*|former\s+\w+\s+|nov vc|weekly[- ]funding[- ]roundup|vc inflow dips/i;
@@ -53,7 +55,7 @@ function isValidPersonUrl(url: string): boolean {
 /** Dedupes, prunes, migrates and normalises the stored records in one atomic pass. */
 export function cleanOutreach(files: { outreach?: string; csv?: string; watchlist?: string } = {}): CleanSummary {
   const before = loadOutreach(files.outreach).entries.length;
-  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0, garbledRemoved = 0, megaCapRemoved = 0;
+  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0, garbledRemoved = 0, megaCapRemoved = 0, trainingRemoved = 0, brokenDraftsCleared = 0;
   let entries: OutreachEntry[] = [];
 
   mutateOutreach((list) => {
@@ -66,6 +68,18 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
       e.company = cleanestName(e);
       if (GARBLED_TAIL.test(e.company.trim())) { garbledRemoved++; continue; }
       if (e.sourceKind === "local_company" && MEGA_CAP_DOMAINS.has((e.domain ?? "").toLowerCase().replace(/^www\./, ""))) { megaCapRemoved++; continue; }
+      // A training institute, coaching academy or placement scheme is never a hiring employer.
+      if (isTrainingInstitute(e.company, e.roleSummary, e.domain, e.replySnippet, e.founderHandle, e.email, e.tweetUrl)) { trainingRemoved++; continue; }
+      // Any previously rendered broken draft is discarded so the lead is drafted again cleanly.
+      if (isBrokenDraft(e.draft)) {
+        e.draft = undefined;
+        delete (e as OutreachEntry & { draftId?: string }).draftId;
+        delete (e as OutreachEntry & { threadId?: string }).threadId;
+        delete (e as OutreachEntry & { rfcMessageId?: string }).rfcMessageId;
+        delete (e as OutreachEntry & { draftEval?: unknown }).draftEval;
+        e.sendStatus = "none";
+        brokenDraftsCleared++;
+      }
       if (e.id.startsWith("local:") && e.sourceKind !== "local_company") { e.sourceKind = "local_company"; migrated++; }
       else if (e.id.startsWith("email:") && e.sourceKind !== "email_hiring") { e.sourceKind = "email_hiring"; migrated++; }
 
@@ -117,5 +131,19 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
   }, files.watchlist);
 
   saveOutreachCsv(entries, files.csv);
-  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved, garbledRemoved, megaCapRemoved };
+  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved, garbledRemoved, megaCapRemoved, trainingRemoved, brokenDraftsCleared };
+}
+
+/** A draft that renders an incomplete blank, a truncation, an em-dash or invented filler is unusable. */
+export function isBrokenDraft(draft: OutreachEntry["draft"]): boolean {
+  if (!draft) return false;
+  const text = `${draft.subject ?? ""} ${draft.body ?? ""}`;
+  return (
+    /where I\s*\.|\bwith\s*\.|\bfor\s*\.|\s[.,!?]| {2,}/i.test(text)
+    || /\.{3}|…/.test(text)
+    || /—|–/.test(text)
+    || /short demo|available on request/i.test(text)
+    || /[{}#]/i.test(text)
+    || /as a n? opportunity/i.test(text)
+  );
 }

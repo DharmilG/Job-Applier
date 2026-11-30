@@ -5,6 +5,7 @@ import { MEGA_CAP_DOMAINS, SEARCH } from "../config.js";
 import { searchQuery, type SearchOptions } from "./searchDorks.js";
 import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
+import { isTrainingInstitute } from "../outreach/recipientGuard.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "./xDiscover.js";
 import { XOutreachFile, type OutreachEntry, type ResearchBrief } from "./xSchema.js";
 import { withStore } from "../util/store.js";
@@ -23,7 +24,7 @@ const CITIES: Record<LocalPack, string> = {
 
 /** Public thin dorks. Fee/bond traps and job aggregators are excluded in the query itself. */
 export function localQuery(pack: LocalPack): string {
-  return `(${CITIES[pack]}) ("software" OR "product" OR "SaaS" OR "engineering" OR "developer") ("careers" OR "hiring" OR "team" OR "contact") -"training fee" -"pay after placement" -bond -"placement fee" -"job aggregator" -naukri -indeed`;
+  return `(${CITIES[pack]}) ("software" OR "product" OR "SaaS" OR "engineering" OR "developer") ("careers" OR "hiring" OR "team" OR "contact") -"training fee" -"pay after placement" -bond -"placement fee" -"job aggregator" -naukri -indeed -institute -training -academy -bootcamp -coaching -courses`;
 }
 
 type LocalOptions = SearchOptions & { pack: LocalPack; enrich?: boolean; outreach?: string; csv?: string };
@@ -37,6 +38,8 @@ export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPac
     let domain: string | undefined;
     try { domain = normalizeDomain(new URL(result.url).hostname); } catch { continue; }
     if (!domain || domain.split(".").length < 2 || MEGA_CAP_DOMAINS.has(domain)) continue;
+    // A training institute or coaching academy is not an employer, so it is never added.
+    if (isTrainingInstitute(domain, result.title, result.snippet, result.url)) continue;
     let contacts: OutreachEntry["contacts"] = [];
     let brief: ResearchBrief | undefined;
     if (opts.enrich !== false) {

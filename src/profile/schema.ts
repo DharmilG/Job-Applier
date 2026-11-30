@@ -172,6 +172,21 @@ export const ProfileSchema = z.object({
   }).default({}),
   /** An academic transcript, attached only to a file box that asks for one. Leave it out and such a form is held for you. */
   transcript: z.object({ path: z.string() }).optional(),
+  /**
+   * Verified project proofs the outreach templates may quote. `enabled: false` keeps a project
+   * in the profile but out of automated email when its resume is disabled.
+   */
+  projectProofs: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    stack: z.array(z.string().min(1)).default([]),
+    /** A clause written for sentence continuation: I [contributionClause]. */
+    contributionClause: z.string().min(1),
+    shortResult: z.string().min(1),
+    enabled: z.boolean().default(true),
+  })).default([]),
+  /** One verified sentence of internship proof for the Referral and Relationship templates. */
+  internshipProof: z.string().optional(),
   /** Three or four sentences used as the candidate side of every JEV rating call. */
   summary: z.string().min(40),
   /** Short facts Claude may use when drafting free text. Nothing outside this list is claimed. */

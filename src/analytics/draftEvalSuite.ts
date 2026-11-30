@@ -5,13 +5,13 @@ import { PATHS } from "../config.js";
 import { withStore } from "../util/store.js";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
-import { hasPlaceholderUrl, playbookProblems } from "../outreach/playbookEval.js";
+import { hasPlaceholderUrl, playbookProblems, hasTrainingInstituteContext } from "../outreach/playbookEval.js";
 import { classifyRecipientEmail, isRoleInbox, verifiedFirstName } from "../outreach/recipientGuard.js";
 import { cleanCompanyName, greetingFor } from "../outreach/playbook.js";
 
 export const CHECKS = [
   "recipient_suitability", "salutation_coherence", "template_coherence", "url_claim_integrity",
-  "readability_prose", "mime_attachment", "kev4b_scores",
+  "readability_prose", "completeness_punctuation", "distraction_free_prose", "kev4b_scores",
 ] as const;
 export type CheckName = (typeof CHECKS)[number];
 
@@ -20,6 +20,7 @@ export const DraftEvalDetail = z.object({
 });
 export const DraftEvalSummary = z.object({
   at: z.string(), evaluated: z.number().int(), ready: z.number().int(),
+  autoSendReady: z.number().int(),
   passRate: z.record(z.enum(CHECKS), z.number()), overallReadyRate: z.number(), details: z.array(DraftEvalDetail),
 });
 export type DraftEvalSummary = z.infer<typeof DraftEvalSummary>;
@@ -63,20 +64,35 @@ export function runDraftEval(entries: OutreachEntry[], profile: Profile, now = n
       && !problems.some((p) => /parenthetical|repeated|definition|minimum|cap|subject/i.test(p));
     if (!checks.readability_prose) failures.push(`prose: ${words} words, ${paras} paragraphs, ${links.length} links`);
 
-    checks.mime_attachment = !!entry.draftId && entry.followUps.length === 0 && !entry.threadId?.startsWith("thread-");
-    if (!checks.mime_attachment) failures.push("no verified Gmail draft / stale threadId");
+    // Every rendered blank must be a grammatically complete sentence fragment.
+    checks.completeness_punctuation = !problems.some((p) => /incomplete blank|punctuation|double space|raw scrape|truncation|pipe artifact/i.test(p));
+    if (!checks.completeness_punctuation) failures.push(...problems.filter((p) => /incomplete|punctuation|raw scrape|truncation|pipe/i.test(p)).slice(0, 3));
+
+    // No em/en-dashes, no invented filler, no training institute.
+    checks.distraction_free_prose = !/—|–/.test(text + draft.subject)
+      && !/short demo|available on request/i.test(text)
+      && !hasTrainingInstituteContext(entry);
+    if (!checks.distraction_free_prose) failures.push("em-dash, invented filler or training institute");
 
     const scores = entry.draftEval?.scores ?? {};
     checks.kev4b_scores = (scores.is_personalized_to_company ?? 0) >= 0.45 && (scores.matches_candidate_stack ?? 0) >= 0.55
       && (scores.sounds_like_spam_or_template ?? 1) <= 0.30 && (scores.professional_and_concise ?? 0) >= 0.70;
     if (!checks.kev4b_scores) failures.push("Kev-4B gate failed");
 
+    // Auto-send also needs a verified Gmail draft with a live attachment, so it stays a gate
+    // on readiness rather than an eighth quality check.
+    const verifiedDraft = !!entry.draftId && entry.followUps.length === 0 && !entry.threadId?.startsWith("thread-");
+    if (!verifiedDraft) failures.push("no verified Gmail draft / stale threadId");
+
     details.push({ id: entry.id, checks, failures });
   }
   const evaluated = details.length;
+  // autoSendReady needs a verified Gmail draft AND every one of the eight checks.
+  const autoSendReady = details.filter((d) => CHECKS.every((c) => d.checks[c])
+    && !d.failures.some((f) => /no verified Gmail draft/i.test(f))).length;
   const passRate = Object.fromEntries(CHECKS.map((c) => [c, evaluated ? details.filter((d) => d.checks[c]).length / evaluated : 0])) as Record<CheckName, number>;
   const ready = details.filter((d) => CHECKS.every((c) => d.checks[c])).length;
-  return { at: now.toISOString(), evaluated, ready, passRate, overallReadyRate: evaluated ? ready / evaluated : 0, details };
+  return { at: now.toISOString(), evaluated, ready, autoSendReady, passRate, overallReadyRate: evaluated ? ready / evaluated : 0, details };
 }
 
 export function loadDraftEvalRuns(file = PATHS.draftEvalRuns): DraftEvalSummary[] {
@@ -98,7 +114,7 @@ export function saveDraftEvalRun(summary: DraftEvalSummary, file = PATHS.draftEv
 export function formatDraftEval(s: DraftEvalSummary): string {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
   return [
-    `Draft eval: ${s.evaluated} drafted · ${s.ready} ready (${pct(s.overallReadyRate)})`,
+    `Draft eval: ${s.evaluated} drafted · ${s.ready} ready (${pct(s.overallReadyRate)}) · ${s.autoSendReady} auto-send ready`,
     ...CHECKS.map((c) => `  ${c}: ${pct(s.passRate[c])}`),
     ...s.details.filter((d) => d.failures.length).slice(0, 5).map((d) => `  ${d.id}: ${d.failures.slice(0, 3).join("; ")}`),
   ].join("\n");

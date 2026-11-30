@@ -11,6 +11,7 @@ import { extractEmails, extractPeople, normalizeDomain, splitDomains } from "../
 import { researchFromText } from "../src/outreach/research.js";
 import { checkDraft, draftEmail, manualDraftHint } from "../src/outreach/draftEmail.js";
 import { deliver } from "../src/outreach/delivery.js";
+import { deterministicSlots, renderPlaybookOutreach } from "../src/outreach/playbook.js";
 import { loadOutreach } from "../src/sources/xDiscover.js";
 import { candidatesForOutreach } from "../src/mail/status.js";
 import { buildOutreach } from "../src/report/data.js";
@@ -101,16 +102,44 @@ describe("delivery tiers", () => {
 
   it("Tier 2 creates a Gmail draft with the resume attached", async () => {
     const s = setup();
+    // The readiness gate re-reads the live profile, so the body is rendered from it too.
+    const rendered = renderPlaybookOutreach("role_hiring", deterministicSlots(lead(), loadProfile()), {
+      companyName: "Example Labs", roleTitle: "Backend Engineer", projectId: "composable-ecommerce",
+      skillPair: ["Node.js", "PostgreSQL"], companyHook: "", followupReason: "",
+      dmBlanks: { hookLine: "", skillLine: "" }, commentDraft: "",
+    });
     writeFileSync(s.outreach, JSON.stringify({ version: 1, entries: [lead()] }));
     const calls: unknown[] = [];
     const compose = {
       createDraft: async (raw: string) => { calls.push(raw); return { id: "d1", messageId: "t-1" }; },
       sendMessage: async () => ({ id: "m1", threadId: "t-1" }),
     };
-    const result = await deliver({ id: lead().id, tier: "tier2_draft", to: "", subject: "Hi", body: "Body" }, s.files, { compose });
+    const result = await deliver({ id: lead().id, tier: "tier2_draft", to: "", subject: rendered.subject, body: rendered.body }, s.files, { compose });
     expect(result.attachments).toContain("resume.pdf");
     expect(calls).toHaveLength(1);
     expect(loadOutreach(s.outreach).entries[0]?.draftId).toBe("d1");
+  });
+
+  it("Tier 2 refuses a draft that cannot pass the readiness gates", async () => {
+    const s = setup();
+    writeFileSync(s.outreach, JSON.stringify({ version: 1, entries: [lead()] }));
+    const compose = { createDraft: async () => ({ id: "d1", messageId: "t-1" }), sendMessage: async () => ({ id: "m1", threadId: "t-1" }) };
+    // The incomplete scratch blank and the invented filler from the screenshots.
+    await expect(deliver({
+      id: lead().id, tier: "tier2_draft", to: "", subject: "Software Engineer at Example Labs",
+      body: "Hi Example Labs team,\nI've worked on Composable E-Commerce Platform, where I . Here's my work for context — code and a short demo are available on request.",
+    }, s.files, { compose })).rejects.toThrow(/send-ready/);
+    expect(loadOutreach(s.outreach).entries[0]?.draftId).toBeUndefined();
+  });
+
+  it("Tier 2 refuses a training institute lead", async () => {
+    const s = setup();
+    const bad = lead({ company: "Ascent Courses", domain: "ascentcourses.com", email: "info@ascentcourses.com" });
+    writeFileSync(s.outreach, JSON.stringify({ version: 1, entries: [bad] }));
+    const compose = { createDraft: async () => ({ id: "d1", messageId: "t-1" }), sendMessage: async () => ({ id: "m1", threadId: "t-1" }) };
+    await expect(deliver({ id: bad.id, tier: "tier2_draft", to: "", subject: "A role", body: "Body" }, s.files, { compose }))
+      .rejects.toThrow(/training institute/);
+    expect(loadOutreach(s.outreach).entries[0]?.draftId).toBeUndefined();
   });
 
   it("Tier 3 stays blocked unless enabled and approved, then respects the cap", async () => {

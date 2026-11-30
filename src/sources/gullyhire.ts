@@ -75,7 +75,27 @@ export function parseGullyListings(html: string, now = new Date()): GullyJob[] {
   return jobs;
 }
 
-const SOFTWARE = /software|engineer|developer|backend|front[- ]?end|full[- ]?stack|data|AI|ML|React|Node|Python|Java|PHP|intern/i;
+/**
+ * Strict SWE screening, mirroring jobs/hardFilters.ts: an "intern" or "engineer" alone is never
+ * enough. A non-software discipline is never rescued by a software-looking word beside it.
+ */
+const NON_SWE =
+  /\b(hardware|mechanical|electrical|civil|chemical|aerospace|manufacturing|industrial|\bprocess\b|structural|\brf\b|asic|fpga|pcb|silicon|analog|mixed[- ]signal|product manager|program manager|project manager|technical program|product design|\bux\b|\bui designer\b|designer|graphic|content|reels|video|marketing|sales|recruit|financ|account|legal|human resources|\bhr\b|supply chain|operations|business analyst|data entry|executive|technician|support|chef|advisor|procurement|purchase|dispatch|brand|paralegal|clinical|nurse|teacher|qa\b|tester|quality assurance)\b/i;
+const SWE_CORE =
+  /(software|\bswe\b|developer|programmer|full[- ]?stack|back[- ]?end|front[- ]?end|backend|frontend|platform engineer|mobile engineer|android|\bios\b|devops|cloud engineer|site reliability|sdet|data engineer|machine learning|\bml\b|\bai\b|engineer|engineering|ruby|golang|graphql|\brest\b|\bapi\b|architect)/i;
+const TRAINEE_WORD = /\b(intern|internship|trainee|apprentice|fresher|fresh graduate|entry level)\b/i;
+const TECH_WORD =
+  /(software|web|full[- ]?stack|back[- ]?end|front[- ]?end|backend|frontend|node|react|python|\bjava\b|php|typescript|javascript|\bai\b|\bml\b|data|cloud|devops|android|\bios\b|ruby|golang|graphql|\bapi\b|developer|engineer|testing|automation)/i;
+
+/** A titled role is counted or routed only when it is genuinely software engineering. */
+export function isSoftwareRole(title: string): boolean {
+  const t = (title ?? "").trim();
+  if (!t) return false;
+  if (NON_SWE.test(t)) return false;
+  if (SWE_CORE.test(t)) return true;
+  // "AI Intern" and friends only count when the title also names a technology.
+  return TRAINEE_WORD.test(t) && TECH_WORD.test(t);
+}
 
 /** Fetches the configured pages politely and returns parsed jobs plus company leads. */
 export async function runGullyhire(opts: { cities?: string[] | undefined; limit?: number | undefined; log?: ((s: string) => void) | undefined; get?: ((url: string) => Promise<string>) | undefined } = {}): Promise<GullyResult> {
@@ -93,7 +113,7 @@ export async function runGullyhire(opts: { cities?: string[] | undefined; limit?
       if (pages > 0) await sleep(GULLYHIRE.delayMs);
       const html = await get(`${GULLYHIRE.base}/${p}`);
       pages++;
-      const found = parseGullyListings(html).filter((j) => SOFTWARE.test(j.title)).slice(0, opts.limit ?? 30);
+      const found = parseGullyListings(html).filter((j) => isSoftwareRole(j.title)).slice(0, opts.limit ?? 30);
       log(`[gullyhire] ${p}: ${found.length} software fresher roles`);
       jobs.push(...found);
     } catch (e) {

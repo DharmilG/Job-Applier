@@ -52,3 +52,27 @@ export const isHardBlocked = (email: string, companyDomain?: string): boolean =>
   if (blocked) countBadInboxRejection();
   return blocked;
 };
+
+/**
+ * Training institutes, coaching academies and paid-placement schemes. They masquerade as
+ * hiring companies, they are not employers, and they burn outreach quota, so a lead that
+ * matches is never drafted, emailed or counted as a hiring company.
+ */
+export const TRAINING_INSTITUTE_PATTERN = /(training institute|software training|technology training|online training|it training|classroom training|coaching|bootcamp|academix|academy|courses|placement guarantee|placement assurance|skillplac|certification program|paid internship program|learnbay|simplilearn|besant|qspiders|jspiders|pyspiders|ducat|nareshit)/i;
+
+/** A domain label, not a sentence: ascentcourses.com and bharatacademix.com must match on a substring. */
+const TRAINING_DOMAIN_PATTERN = /(training|institute|academy|academix|coaching|bootcamp|courses|placement|skillplac|learnbay|simplilearn|besant|qspiders|jspiders|pyspiders|ducat|nareshit)/i;
+
+/** True when any text the lead carries marks it as a training centre or placement scheme. */
+export function isTrainingInstitute(...parts: (string | undefined)[]): boolean {
+  const strings = parts.filter((p): p is string => !!p).map((p) => p.trim()).filter(Boolean);
+  for (const part of strings) {
+    if (TRAINING_INSTITUTE_PATTERN.test(part)) return true;
+    // A bare domain or URL carries no spaces, so test its label directly.
+    if (/^https?:\/\//i.test(part) || (/^[\w-]+(\.[\w-]+)+$/.test(part) && !/\s/.test(part))) {
+      const label = part.replace(/^https?:\/\//i, "").split(/[/?#]/)[0]!.split(".")[0]!.toLowerCase();
+      if (TRAINING_DOMAIN_PATTERN.test(label)) return true;
+    }
+  }
+  return false;
+}

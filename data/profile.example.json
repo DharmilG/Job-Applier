@@ -56,6 +56,57 @@
       ]
     }
   ],
+  "projectProofs": [
+    {
+      "id": "composable-ecommerce",
+      "name": "Composable E-Commerce Platform",
+      "stack": [
+        "TypeScript",
+        "Node.js",
+        "PostgreSQL",
+        "Redis",
+        "Docker"
+      ],
+      "contributionClause": "built the storefront APIs, the order flow and catalog caching that keep the checkout path fast under load",
+      "shortResult": "It shipped as a working full-stack platform with a separate API and storefront.",
+      "enabled": true
+    },
+    {
+      "id": "stock-direction-predictor",
+      "name": "Stock Direction Predictor",
+      "stack": [
+        "Python",
+        "Machine Learning",
+        "Pandas"
+      ],
+      "contributionClause": "built the end-to-end Python pipeline that cleans NSE NIFTY 500 price data and trains the model",
+      "shortResult": "It produced a working, explainable forecast tool rather than a notebook experiment.",
+      "enabled": true
+    },
+    {
+      "id": "url-shortener",
+      "name": "URL Shortener",
+      "stack": [
+        "Node.js",
+        "Redis",
+        "Express.js"
+      ],
+      "contributionClause": "designed the routing layer and the Redis-backed lookup that keeps redirects fast as the table grows",
+      "shortResult": "It handles short-link creation and redirect in a single request.",
+      "enabled": true
+    },
+    {
+      "id": "example-app",
+      "name": "Example App",
+      "stack": [
+        "Swift"
+      ],
+      "contributionClause": "shipped the first version of the app to many users as the sole engineer",
+      "shortResult": "It shipped to many users as a solo engineering effort.",
+      "enabled": false
+    }
+  ],
+  "internshipProof": "As a backend engineering intern at Example Studio, I built and maintained production web services while learning from a small team that reviews work carefully every week.",
   "projects": [
     {
       "name": "Example App",

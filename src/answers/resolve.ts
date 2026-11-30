@@ -450,6 +450,7 @@ export function claimProblems(res: Resolution, profile: Profile, entry: QueueEnt
   const corpus = JSON.stringify({
     facts: profile.facts, summary: profile.summary, experience: profile.experience, projects: profile.projects,
     skills: profile.skills, education: profile.education, name: profile.name, links: profile.links,
+    projectProofs: profile.projectProofs, internshipProof: profile.internshipProof,
     address: profile.address, answers: profile.answers, posting: entry?.job.description ?? "",
     form: open.map((f) => [f.label, f.question, f.options]), extra,
   }).toLowerCase();

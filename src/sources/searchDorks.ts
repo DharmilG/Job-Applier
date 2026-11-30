@@ -17,6 +17,7 @@ import { leverSlug } from "./ats/lever.js";
 import { XOutreachFile, type OutreachEntry, type PublicPerson } from "./xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "./xDiscover.js";
 import { profileNameFromUrl } from "../outreach/findContacts.js";
+import { isTrainingInstitute } from "../outreach/recipientGuard.js";
 
 export type DorkPackName = "india_roles" | "global_remote" | "email_hiring";
 export type DorkResult = { url: string; title: string; snippet: string; pack: DorkPackName };
@@ -30,10 +31,13 @@ const SENIOR_CUT = '-senior -staff -principal -"3+ years" -"5+ years"';
 const EMAIL_PHRASES = '("send your resume" OR "share your resume" OR "share your cv" OR "email your resume" OR "drop your resume")';
 const EMAIL_STACK = '("backend" OR "full stack" OR "software engineer" OR "SDE" OR "Node" OR "React" OR "Python" OR "intern" OR "fresher")';
 
+/** A training centre or placement scheme never pays for a software engineer, so it is never searched. */
+export const TRAINING_NEGATIVES = '-institute -training -academy -courses -bootcamp -coaching -"placement guarantee"';
+
 /** Builds the exact Google dork for a pack, with the lookback date filled in. */
 export function packQuery(pack: DorkPackName, after: string): string {
   if (pack === "email_hiring") {
-    return `${EMAIL_PHRASES} ("@") ${EMAIL_STACK} ${INDIA_PLACES} ${SENIOR_CUT} after:${after}`;
+    return `${EMAIL_PHRASES} ("@") ${EMAIL_STACK} ${INDIA_PLACES} ${SENIOR_CUT} ${TRAINING_NEGATIVES} after:${after}`;
   }
   return pack === "india_roles"
     ? `${ATS_SITES} ${ROLE_WORDS} ${INDIA_PLACES} ${SENIOR_CUT} after:${after}`
@@ -351,6 +355,8 @@ export function routeEmailHiring(
       if (list.entries.some((e) => e.email === email || e.tweetUrl === url)) { skipped++; continue; }
       const domain = email.split("@")[1];
       if (!domain) { skipped++; continue; }
+      // A training centre or placement scheme never pays for a software engineer.
+      if (isTrainingInstitute(`${result.title} ${result.snippet}`, result.url, domain)) { skipped++; continue; }
       const company = domain.split(".")[0]?.replace(/[-_]/g, " ") || "Hiring team";
       list.entries.push(XOutreachFile.parse({ version: 1, entries: [{
         id: `email:${createHash("sha1").update(`${email}|${url}`).digest("hex").slice(0, 12)}`,
