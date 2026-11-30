@@ -1,0 +1,113 @@
+/** Playbook templates, deterministic gates, and consistent-denominator conversion metrics. */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { ProfileSchema } from "../src/profile/schema.js";
+import { pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, verifiedProjectNames, PlaybookBlanksSchema, type PlaybookBlanks } from "../src/outreach/playbook.js";
+import { playbookProblems } from "../src/outreach/playbookEval.js";
+import { outreachQuality } from "../src/run/analytics.js";
+import type { OutreachEntry } from "../src/sources/xSchema.js";
+
+const profile = ProfileSchema.parse(JSON.parse(readFileSync(new URL("../data/profile.example.json", import.meta.url), "utf8")));
+const project = verifiedProjectNames(profile)[0] ?? "Composable E-Commerce Platform";
+const skill = (profile.skills?.languages ?? [])[0] ?? "TypeScript";
+const entry = (over: Partial<OutreachEntry> = {}): OutreachEntry => ({
+  id: "e1", tweetUrl: "https://example.invalid/1", founderHandle: "example", company: "Example Labs", domain: "example.invalid",
+  sourceKind: "funded_radar", contacts: [], people: [], atsLinks: [], resumeVariant: "default", followUps: [], followUpCount: 0,
+  sendStatus: "none", roleSummary: "Backend intern", status: "new", discoveredAt: "2026-11-01", updatedAt: "2026-11-01", ...over,
+});
+const blanks = (over: Partial<PlaybookBlanks> = {}): PlaybookBlanks => PlaybookBlanksSchema.parse({
+  productObservation: `I read that ${entry().company} is building a practical developer product that removes a repeated workflow problem for small engineering teams, which is exactly the kind of tooling I enjoy studying and using every day.`,
+  selectedProjectName: project,
+  relevanceLine: `Your work lines up with the backend and API experience I have built around ${skill}, node services, react interfaces and postgres storage, and I would love to apply that to a real product team where details matter and the feedback loop is short.`,
+  followupReason: "I am still interested because the role combines production backend work with a small team, which is where I do my best work and want to grow next year.",
+  dmBlanks: { hookLine: "Hi, I saw your hiring post and the product looks genuinely useful.", skillLine: "I build Node.js and React services and would love to share my portfolio." },
+  commentDraft: "This looks like a useful product. I build backend APIs and would be glad to share my portfolio if helpful.",
+  ...over,
+});
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+
+describe("playbook template selection", () => {
+  it("chooses founder, role, referral, DM and follow-up templates", () => {
+    expect(pickOutreachTemplate(entry())).toBe("founder_startup");
+    expect(pickOutreachTemplate(entry({ sourceKind: "email_hiring" }))).toBe("role_hiring");
+    expect(pickOutreachTemplate(entry({ sourceKind: "x" }), { email: "x@y.invalid", roleKind: "engineering", sourceUrl: "https://x" , foundAt: "x" })).toBe("referral");
+    expect(pickOutreachTemplate(entry({ sourceKind: "x" }), { email: "x@y.invalid", roleKind: "hr", sourceUrl: "https://x", foundAt: "x" })).toBe("role_hiring");
+    expect(pickOutreachTemplate(entry({ draft: { subject: "Hi", body: "old", kind: "followup", approved: false, createdAt: "x" } }))).toBe("followup");
+  });
+});
+
+describe("deterministic rendering", () => {
+  const slots = deterministicSlots(entry(), profile);
+  it("renders templates 1, 2, 3, 5 and 6 with the expected subjects", () => {
+    const founder = renderPlaybookOutreach("founder_startup", slots, blanks());
+    const role = renderPlaybookOutreach("role_hiring", slots, blanks());
+    const referral = renderPlaybookOutreach("referral", slots, blanks());
+    const dm = renderPlaybookOutreach("dm", slots, blanks());
+    const follow = renderPlaybookOutreach("followup", slots, blanks());
+    expect(founder.subject).toContain("Interested in building with");
+    expect(role.subject).toContain("Backend intern at Example Labs");
+    expect(referral.subject).toContain("Quick question about");
+    expect(dm.body).toBe("");
+    expect(dm.dmDraft).toContain("portfolio");
+    expect(follow.subject).toContain("Re:");
+    for (const r of [founder, role, referral]) {
+      expect(words(r.body)).toBeGreaterThanOrEqual(80);
+      expect(words(r.body)).toBeLessThanOrEqual(150);
+    }
+    expect(words(follow.body)).toBeLessThanOrEqual(80);
+  });
+});
+
+describe("playbook truth gates", () => {
+  const slots = deterministicSlots(entry(), profile);
+  const good = renderPlaybookOutreach("founder_startup", slots, blanks());
+
+  it("accepts a clean rendered draft with a verified project", () => {
+    const problems = playbookProblems({ subject: good.subject, body: good.body, kind: "initial", selectedProject: project }, profile, entry());
+    expect(problems).toEqual([]);
+  });
+
+  it("rejects an unverified project", () => {
+    const problems = playbookProblems({ subject: good.subject, body: good.body, kind: "initial", selectedProject: "Made Up Systems" }, profile, entry());
+    expect(problems.join(" ")).toMatch(/not in the profile/);
+  });
+
+  it("rejects banned cringe phrases", () => {
+    for (const phrase of ["Hello Sir", "Respected Ma'am", "esteemed organization", "kindly let me know", "passionate developer"]) {
+      const problems = playbookProblems({ subject: good.subject, body: `${phrase}. ${good.body}`, kind: "initial", selectedProject: project }, profile);
+      expect(problems.join(" ")).toMatch(/banned phrase/);
+    }
+  });
+
+  it("enforces the word caps and paragraph and link counts", () => {
+    const short = playbookProblems({ subject: "s", body: "too short", kind: "initial" }, profile);
+    expect(short.join(" ")).toMatch(/minimum/);
+    const long = playbookProblems({ subject: "s", body: Array.from({ length: 160 }, () => "word").join(" "), kind: "initial" }, profile);
+    expect(long.join(" ")).toMatch(/150-word/);
+    const follow = playbookProblems({ subject: "s", body: Array.from({ length: 95 }, () => "word").join(" "), kind: "followup" }, profile);
+    expect(follow.join(" ")).toMatch(/80-word/);
+    const links = playbookProblems({ subject: "s", body: `${good.body}\n\nhttps://a.invalid https://b.invalid https://c.invalid`, kind: "initial" }, profile);
+    expect(links.join(" ")).toMatch(/2-link cap/);
+  });
+});
+
+describe("conversion metrics use one delivered denominator", () => {
+  const delivered = (over: Partial<OutreachEntry>): OutreachEntry => entry({
+    ...over,
+    followUps: [{ sentAt: "2026-11-01T00:00:00Z", subject: "s", deliveryTier: "tier3_send" }],
+    draft: { subject: "s", body: "b", kind: "initial", approved: false, createdAt: "x", templateUsed: over.draft?.templateUsed ?? "founder_startup" },
+  });
+  const quality = outreachQuality([
+    delivered({ status: "replied", replyKind: "interested", draft: { subject: "s", body: "b", kind: "initial", approved: false, createdAt: "x", templateUsed: "founder_startup" } }),
+    delivered({ status: "interview", replyKind: "interview", sourceKind: "email_hiring", draft: { subject: "s", body: "b", kind: "initial", approved: false, createdAt: "x", templateUsed: "role_hiring" } }),
+    delivered({ status: "new", sourceKind: "email_hiring", draft: { subject: "s", body: "b", kind: "initial", approved: false, createdAt: "x", templateUsed: "role_hiring" } }),
+  ]);
+  it("computes reply, positive and outcome rates against delivered", () => {
+    expect(quality.playbook.delivered).toBe(3);
+    expect(quality.playbook.byTemplate.founder_startup?.replyRate).toBe(1);
+    expect(quality.playbook.byTemplate.role_hiring?.delivered).toBe(2);
+    expect(quality.playbook.byTemplate.role_hiring?.positiveReplyRate).toBeCloseTo(0.5);
+    expect(quality.playbook.byTemplate.role_hiring?.outcomeRate).toBeCloseTo(0.5);
+    expect(quality.playbook.bySource.email_hiring?.replyRate).toBeCloseTo(0.5);
+  });
+});

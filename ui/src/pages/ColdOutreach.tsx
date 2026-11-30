@@ -118,6 +118,8 @@ export default function ColdOutreach() {
         <div><h1 className="page-title">Cold Outreach</h1><p className="mt-0.5 text-xs text-muted">Public contacts only. Nothing is sent without your action.</p></div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => void run("/api/inbox/check", {}, "Reply check")}><Check className="size-3.5" /> Check Replies</Button>
+          <Button size="sm" onClick={() => void run("/api/outreach/search", { pack: "all" }, "Search only")}>Search Only</Button>
+          <Button size="sm" onClick={() => selected ? void run("/api/outreach/harness", { id: selected.id }, "Draft via harness") : notify("Pick a lead first", "warn")}>Draft via Harness</Button>
           <Button size="sm" onClick={() => void run("/api/outreach/run", { dry: false }, autoBatch ? "Auto-send batch" : "Draft batch")}>
             {autoBatch ? `Auto-Send Batch · ${cap}/day` : "Draft Batch (Manual)"}
           </Button>
@@ -146,6 +148,9 @@ export default function ColdOutreach() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[13px] font-semibold">{l.company || l.domain}</span>
                       <StatusBadge label={l.status} solid={l.status === "emailed"} />
+                      {l.templateUsed && <TinyBadge label={l.templateUsed === "founder_startup" ? "Founder" : l.templateUsed === "role_hiring" ? "Role/HR" : l.templateUsed === "referral" ? "Referral" : l.templateUsed === "followup" ? "Follow-up" : "DM"} tone="dark" />}
+                      {l.writerUsed && <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-soft">via {l.writerUsed}</span>}
+                      {(l.draftSubject || l.draftBody) && <TinyBadge label={`Playbook Gate ${l.playbookGate}`} tone={l.playbookGate === "pass" ? "good" : l.playbookGate === "hold" ? "warn" : "slate"} />}
                       {l.funding && (
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] ${l.funding.stage === "bootstrapped" ? "border-hairline bg-surface text-muted" : "border-ink bg-ink text-white"}`}>
                           {stageLabel(l.funding.stage)}{l.funding.amount ? ` · ${l.funding.amount}` : ""}

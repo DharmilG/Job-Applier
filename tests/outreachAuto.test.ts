@@ -124,7 +124,7 @@ describe("paced outreach runner", () => {
     now: () => NOW, resolver, jev: fakeJev(), compose, sleep: async () => undefined, jitter: () => 0,
     draft: async () => ({
       subject: "Backend intern",
-      body: "hi, i am a backend intern. i built an e-commerce api with node and react. i would like to help your team with backend work. thanks.",
+      body: "hi, i am a backend intern and i build production web services in my spare time. my main stack is node and typescript and react and postgres and redis and python and go. i built an e-commerce platform with a clear separation between the api and the storefront, and i added caching for the catalog and a simple order flow. i also built a stock predictor that cleans data, trains a small model and explains the result in plain language. your product looks practical and i would like to help with the backend work. thanks for reading.",
       resumeVariant: "default" as const,
     }),
   });

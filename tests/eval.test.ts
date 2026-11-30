@@ -14,7 +14,7 @@ const base = loadProfile(PATHS.profileExample);
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-const GOOD = "hi, i am a backend intern. i built an e-commerce api with node and react. i would like to help your team with backend work. thanks.";
+const GOOD = "hi, i am a backend intern and i build production web services in my spare time. my main stack is node and typescript and react and postgres and redis and python and go. i built an e-commerce platform with a clear separation between the api and the storefront, and i added caching for the catalog and a simple order flow. i also built a stock predictor that cleans data, trains a small model and explains the result in plain language. your product looks practical and i would like to help with the backend work. thanks for reading.";
 
 function setup(body = GOOD) {
   const dir = mkdtempSync(path.join(tmpdir(), "jev-eval-"));

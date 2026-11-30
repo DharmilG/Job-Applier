@@ -6,6 +6,7 @@ import type { Profile } from "../profile/schema.js";
 import type { DraftEval, OutreachEntry } from "../sources/xSchema.js";
 import { mutateOutreach } from "../sources/xDiscover.js";
 import { checkDraft } from "./draftEmail.js";
+import { playbookProblems } from "./playbookEval.js";
 import { chooseResume } from "../documents/resumeSelect.js";
 import type { Job } from "../jobs/normalize.js";
 
@@ -42,6 +43,7 @@ export async function evalOutreachDraft(
     } catch (err) {
       reasons.push(err instanceof Error ? err.message : String(err));
     }
+    for (const problem of playbookProblems(draft, profile, entry)) reasons.push(problem);
   }
   const job: Job = {
     id: entry.id, source: entry.sourceKind, company: entry.company ?? entry.domain ?? "target", title: entry.roleSummary,

@@ -18,7 +18,7 @@ import { withStore, writeAtomic } from "../util/store.js";
 import { recipientCandidates, verifyOutreachTarget, withRecipient, type MxResolver } from "./verify.js";
 import { evalOutreachDraft } from "./evalDraft.js";
 import { deliver } from "./delivery.js";
-import { draftEmail } from "./draftEmail.js";
+import { draftPlaybook } from "./playbookDraft.js";
 
 const PauseSchema = z.object({
   days: z.record(z.string(), z.object({
@@ -92,7 +92,11 @@ export type OutreachRunDeps = {
   profile?: ReturnType<typeof loadProfile>;
   sleep?: (ms: number) => Promise<void>;
   jitter?: () => number;
-  draft?: (entry: OutreachEntry) => Promise<{ subject: string; body: string; resumeVariant: "default" | "go" }>;
+  draft?: (entry: OutreachEntry) => Promise<{
+    subject: string; body: string; resumeVariant: "default" | "go";
+    templateUsed?: string | undefined; writerUsed?: string | undefined; selectedProject?: string | undefined;
+    dmDraft?: string | undefined; commentDraft?: string | undefined;
+  }>;
 };
 export type OutreachRunSummary = {
   mode: "manual" | "auto";
@@ -136,10 +140,15 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
   const gap = policy?.outreachGapMs ?? [...OUTREACH.autoSendGapMs];
   const jitter = deps.jitter ?? Math.random;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const draftFn = deps.draft ?? ((entry: OutreachEntry) => draftEmail({
-    kind: "initial", company: entry.company ?? entry.domain ?? "", contactName: entry.contacts[0]?.name,
-    roleSummary: entry.roleSummary, brief: entry.researchBrief, funding: entry.funding,
-  }, profile));
+  const draftFn = deps.draft ?? (async (entry: OutreachEntry) => {
+    const result = await draftPlaybook(entry, profile, { policy: policy ?? undefined });
+    if (!result.ok) throw new Error(result.reason);
+    return {
+      subject: result.draft.subject, body: result.draft.body, resumeVariant: "default" as const,
+      templateUsed: result.template, writerUsed: result.outcome?.provider ?? result.draft.writerUsed,
+      selectedProject: result.draft.selectedProject, dmDraft: result.draft.dmDraft, commentDraft: result.draft.commentDraft,
+    };
+  });
 
   let sentThisRun = 0;
   const contacted = new Set(all.filter((e) => e.followUpCount > 0 || ["emailed", "replied", "interview"].includes(e.status)).map((e) => (e.email ?? "").toLowerCase()).filter(Boolean));

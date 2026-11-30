@@ -42,8 +42,9 @@ import { LOCAL_PACKS, runLocalPack, type LocalPack } from "./sources/localCompan
 import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
-import { draftEmail } from "./outreach/draftEmail.js";
 import { runOutreach } from "./outreach/autoSend.js";
+import { outreachSearch, SEARCH_PACKS, type SearchPack } from "./outreach/search.js";
+import { draftPlaybook } from "./outreach/playbookDraft.js";
 import { cleanOutreach } from "./outreach/clean.js";
 import { XOutreachFile } from "./sources/xSchema.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
@@ -743,12 +744,27 @@ program
 
 program
   .command("outreach <action> [args...]")
-  .description("Outreach leads: run [--dry] [--count N] | add <domains...> | draft <lead id> [--followup] | clean | list")
+  .description("Outreach: search [--pack all|email_hiring|funded|local] | run [--dry] [--count N] | auto --count N | add | draft | clean | list")
   .option("--followup", "with draft: write a short follow-up instead of the first email")
   .option("--dry", "with run: prepare drafts without sending")
   .option("--count <n>", "with run: process at most n leads", int)
   .option("--json", "print the summary as JSON")
   .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean }) => {
+    if (action === "search") {
+      const requested = (args[0] ?? "all") as SearchPack;
+      const pack = SEARCH_PACKS.includes(requested) ? requested : "all";
+      const result = await outreachSearch(pack);
+      if (o.json) return console.log(JSON.stringify(result, null, 2));
+      return console.log(`Search only (0 writer calls, 0 sends): ${result.packs.join(", ")} · ${result.leads} leads · ${result.contacts} contacts · ${result.people} people · ${result.mxValid} MX valid.`);
+    }
+    if (action === "auto") {
+      const policy = loadPolicy();
+      if (!policy?.outreachAutoSend) return console.log("Auto-send is OFF. Set \"outreachAutoSend\": true and mode \"auto\" or \"hands_free\" in data/policy.json to enable it.");
+      if (policy.mode !== "auto" && policy.mode !== "hands_free") return console.log("Auto-send needs mode \"auto\" or \"hands_free\" in data/policy.json (currently manual). Nothing was sent.");
+      const summary = await runOutreach({ count: o.count ?? 5 });
+      if (o.json) return console.log(JSON.stringify(summary, null, 2));
+      return console.log(`Auto: ${summary.sent} sent, ${summary.held.length} held, ${summary.paused ?? "no pause"}.`);
+    }
     if (action === "run") {
       const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}) });
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
@@ -793,14 +809,16 @@ program
       const lead = loadOutreach().entries.find((e) => e.id === id || e.id.startsWith(id));
       if (!lead) return console.log(`No outreach lead ${id}`);
       const profile = loadProfile();
-      const draft = await draftEmail({ kind: o.followup ? "followup" : "initial", company: lead.company ?? lead.domain ?? "", contactName: lead.contacts[0]?.name, roleSummary: lead.roleSummary, brief: lead.researchBrief, funding: lead.funding, previousSubject: lead.followUps.at(-1)?.subject, previousAt: lead.followUps.at(-1)?.sentAt }, profile);
+      const result = await draftPlaybook(lead, profile, { policy: loadPolicy() ?? undefined });
+      if (!result.ok) return console.log(`Draft held (${result.template}): ${result.reason}`);
+      const draft = result.draft;
       mutateOutreach((list) => {
         const e = list.entries.find((x) => x.id === lead.id);
-        if (e) { e.draft = { ...draft, kind: o.followup ? "followup" : "initial", createdAt: new Date().toISOString(), approved: false }; e.resumeVariant = draft.resumeVariant; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString(); }
+        if (e) { e.draft = draft; e.resumeVariant = "default"; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString(); }
         return list.entries;
       });
       saveOutreachCsv(loadOutreach().entries);
-      return console.log(`Subject: ${draft.subject}\n\n${draft.body}\n\nResume: ${draft.resumeVariant}. Save your edits in /report before sending.`);
+      return console.log(`Template ${result.template} via ${result.outcome?.provider ?? "human"}.\nSubject: ${draft.subject}\n\n${draft.body}\n\nSave your edits in /report before sending.`);
     }
     console.log("The actions are: run [--dry] [--count N], add <domains...>, draft <lead id> [--followup], clean, list");
   });

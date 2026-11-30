@@ -30,6 +30,7 @@ export type OutreachView = {
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
   mxStatus: string; mxCheckedAt: string;
   draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  templateUsed: string; writerUsed: string; playbookGate: string;
   rfcMessageId: string;
   funding: FundingInfo | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];
@@ -94,6 +95,8 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       sendStatus: e.sendStatus, followUpCount: e.followUpCount, lastContactedAt: e.lastContactedAt ?? "", threadId: e.threadId ?? "",
       mxStatus: e.mxStatus ?? "unchecked", mxCheckedAt: e.mxCheckedAt ?? "",
       draftEval: e.draftEval ?? null, rfcMessageId: e.rfcMessageId ?? "",
+      templateUsed: e.draft?.templateUsed ?? "", writerUsed: e.draft?.writerUsed ?? "",
+      playbookGate: !e.draft ? "no draft" : e.draftEval ? (e.draftEval.passed ? "pass" : "hold") : "pending",
       funding: e.funding ?? null,
       followUps: e.followUps.map((f) => ({ sentAt: f.sentAt, subject: f.subject, deliveryTier: f.deliveryTier, ...(f.messageId ? { messageId: f.messageId } : {}), ...(f.threadId ? { threadId: f.threadId } : {}) })),
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,

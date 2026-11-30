@@ -39,6 +39,16 @@ export type OutreachQuality = {
   evalPassRate: number;
   topRejections: { reason: string; count: number }[];
   bySource: Record<string, { total: number; replies: number; bounced: number; replyRate: number; bounceRate: number }>;
+  playbook: {
+    delivered: number;
+    byTemplate: Record<string, PlaybookConversion>;
+    bySource: Record<string, PlaybookConversion>;
+  };
+};
+
+export type PlaybookConversion = {
+  delivered: number; replies: number; positive: number; outcome: number;
+  replyRate: number; positiveReplyRate: number; outcomeRate: number;
 };
 
 /** Quality and conversion of stored outreach leads, grouped by how each lead was found. */
@@ -64,12 +74,45 @@ export function outreachQuality(entries: OutreachEntry[]): OutreachQuality {
     row.replyRate = row.total ? row.replies / row.total : 0;
     row.bounceRate = row.total ? row.bounced / row.total : 0;
   }
+  const row = (): PlaybookConversion => ({ delivered: 0, replies: 0, positive: 0, outcome: 0, replyRate: 0, positiveReplyRate: 0, outcomeRate: 0 });
+  const byTemplate: Record<string, PlaybookConversion> = {};
+  const playbookBySource: Record<string, PlaybookConversion> = {};
+  let delivered = 0;
+  for (const e of entries) {
+    if (!e.followUps.some((f) => f.deliveryTier === "tier3_send")) continue;
+    delivered++;
+    const key = e.draft?.templateUsed ?? "legacy";
+    const source = e.sourceKind;
+    const templateRow = byTemplate[key] ?? row();
+    const sourceRow = playbookBySource[source] ?? row();
+    for (const r of [templateRow, sourceRow]) {
+      r.delivered++;
+      if (e.status === "replied" || e.status === "interview") r.replies++;
+      if (/interest|positive|interview/i.test(e.replyKind ?? "") || e.status === "interview") r.positive++;
+      if (/interview|call/i.test(e.replyKind ?? "")) r.outcome++;
+    }
+    byTemplate[key] = templateRow;
+    playbookBySource[source] = sourceRow;
+  }
+  const finish = (m: Record<string, PlaybookConversion>): void => {
+    for (const r of Object.values(m)) {
+      const d = Math.max(1, r.delivered);
+      r.replyRate = r.replies / d;
+      r.positiveReplyRate = r.positive / d;
+      r.outcomeRate = r.outcome / d;
+    }
+  };
+  finish(byTemplate);
+  finish(playbookBySource);
+
   return {
     mxPassRate: checked.length ? checked.filter((e) => e.mxStatus === "valid").length / checked.length : 0,
     evalPassRate: evaluated.length ? evaluated.filter((e) => e.draftEval?.passed).length / evaluated.length : 0,
     topRejections, bySource,
+    playbook: { delivered, byTemplate, bySource: playbookBySource },
   };
 }
+
 
 /** Summary of local records for the compact dashboard sub-tab. */
 export function loadAnalytics(files: { stats?: string; feedback?: string; usage?: string; xEval?: string; outreach?: string; emailEval?: string } = {}): {

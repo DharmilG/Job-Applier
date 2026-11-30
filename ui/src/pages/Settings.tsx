@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { StatusDot } from "@/components/Status";
 import { useDashboard } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
-import { api, errorText, type Analytics, type Automation, type Mode, type Pace } from "@/lib/api";
+import { api, errorText, type Analytics, type Automation, type Mode, type Pace, type WriterProviderStatus } from "@/lib/api";
 
 function Field({ label, value, tone }: { label: string; value: string; tone?: "good" | "slate" | "warn" | "dark" }) {
   return <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs last:border-0"><span className="text-muted">{label}</span><span className="flex items-center gap-1.5 font-medium">{tone && <StatusDot tone={tone} />}{value}</span></div>;
@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const { notify } = useToast();
   const [automation, setAutomation] = useState<Automation | null>(null);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [writers, setWriters] = useState<WriterProviderStatus[]>([]);
   const policy = profile?.policy ?? {};
   const writer = status?.writer ?? "unknown";
   const scheduleCommand = "npx jev schedule install --at 08:30";
@@ -27,6 +28,7 @@ export default function SettingsPage() {
   useEffect(() => {
     void api.get<Automation>("/api/automation").then(setAutomation).catch(() => undefined);
     void api.get<Analytics>("/api/analytics").then(setAnalytics).catch(() => undefined);
+    void api.get<WriterProviderStatus[]>("/api/writer/status").then(setWriters).catch(() => undefined);
   }, []);
 
   const savePolicy = async (patch: Record<string, unknown>) => {
@@ -86,6 +88,26 @@ export default function SettingsPage() {
               <div className="mt-2 flex items-center gap-2"><code className="flex-1 overflow-x-auto font-mono text-[10px]">{scheduleCommand}</code><Button size="icon" variant="ghost" onClick={() => copy(scheduleCommand)} aria-label="Copy schedule command"><Clipboard className="size-3.5" /></Button></div>
               <p className="mt-1 text-[10px] text-muted">Read-only here. Nothing is installed until you run that command yourself.</p>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle>Writer provider chain</CardTitle></CardHeader>
+          <CardContent className="divide-y divide-hairline px-0 py-0">
+            {(writers.length ? writers : ["codex", "freebuff", "antigravity", "opencode", "local", "human"].map((id) => ({
+              id, installed: false, enabled: true, model: "", coolingDown: false,
+            }))).map((w) => (
+              <div key={w.id} className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
+                <StatusDot tone={w.installed ? "good" : "slate"} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{w.id === "antigravity" ? "Antigravity (agy)" : w.id === "local" ? "Local Kev-4B" : w.id.charAt(0).toUpperCase() + w.id.slice(1)}</div>
+                  <div className="text-[10px] text-muted">{w.installed === false ? "not found on PATH" : "installed"} · {(w as WriterProviderStatus).coolingDown ? "cooling down" : "ready"}</div>
+                </div>
+                <Input aria-label={`${w.id} model`} className="h-7 w-28 font-mono text-[10px]" defaultValue={(w as WriterProviderStatus).model ?? ""} placeholder="model" />
+                <Switch checked={policy.writerProviders?.[w.id] ?? true} onCheckedChange={(v) => void savePolicy({ writerProviders: { ...policy.writerProviders, [w.id]: v } })} />
+              </div>
+            ))}
+            <p className="px-4 py-2 text-[10px] text-muted">Providers are tried in order; OFF preserves that tool's quota. Human always holds the lead instead of aborting.</p>
           </CardContent>
         </Card>
       </div>
@@ -165,6 +187,17 @@ export default function SettingsPage() {
               </div>
               <div className="mt-2 text-[10px] text-muted">Layer breakdown: {Object.entries(analytics?.emailEval?.layerLift ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ") || "no eval run yet"}</div>
               <div className="mt-2 font-mono text-[10px] text-muted">npx jev eval --emails</div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>Playbook conversion</CardTitle></CardHeader>
+            <CardContent>
+              <div className="grid gap-x-4 sm:grid-cols-3">
+                <Field label="Delivered" value={String(analytics?.outreach.playbook.delivered ?? 0)} tone="slate" />
+                <Field label="Reply rate" value={`${Math.round((analytics?.outreach.playbook.byTemplate.initial?.replyRate ?? 0) * 100)}%`} tone="good" />
+                <Field label="Positive / outcome" value={`${Math.round((analytics?.outreach.playbook.byTemplate.initial?.positiveReplyRate ?? 0) * 100)}% / ${Math.round((analytics?.outreach.playbook.byTemplate.initial?.outcomeRate ?? 0) * 100)}%`} tone="dark" />
+              </div>
+              <div className="mt-2 text-[10px] text-muted">Per template: {Object.entries(analytics?.outreach.playbook.byTemplate ?? {}).map(([k, v]) => `${k} ${v.delivered} · ${Math.round(v.replyRate * 100)}%`).join(" · ") || "no sends recorded yet"}</div>
             </CardContent>
           </Card>
         </TabsContent>

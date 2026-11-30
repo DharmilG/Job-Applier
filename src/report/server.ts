@@ -22,6 +22,7 @@ import { acquireRun, currentRun, withStore, writeAtomic } from "../util/store.js
 import { buildByHand, buildCompanies, buildOutreach, buildQueue, buildReport, StatusChange, type OutreachSort } from "./data.js";
 import { isPreconditionError } from "./httpErrors.js";
 import { loadAnalytics, recordFeedback } from "../run/analytics.js";
+import { writerStatus } from "../writer/harness.js";
 import { DELIVERY_TIERS, OUTREACH_STATUSES, XOutreachFile, XWatchlistFile, type PublicPerson } from "../sources/xSchema.js";
 import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDiscover.js";
 import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
@@ -31,6 +32,8 @@ import { deliver } from "../outreach/delivery.js";
 import { verifyOutreachTarget } from "../outreach/verify.js";
 import { evalOutreachDraft } from "../outreach/evalDraft.js";
 import { runOutreach } from "../outreach/autoSend.js";
+import { outreachSearch } from "../outreach/search.js";
+import { draftPlaybook } from "../outreach/playbookDraft.js";
 import { findPeopleFor, loadDiscoverMeta, recordPackRun, runDorkPack, searchStatus } from "../sources/searchDorks.js";
 import { runFundedRadar } from "../sources/fundedStartups.js";
 import { buildNeeds, saveAnswers, showForm, Stale } from "./needs.js";
@@ -231,6 +234,7 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         }
         if (url.pathname === "/api/jobs") return json(res, listJobs());
         if (url.pathname === "/api/analytics") return json(res, loadAnalytics());
+        if (url.pathname === "/api/writer/status") return json(res, await writerStatus({ policy: loadPolicy() ?? undefined }));
         if (url.pathname === "/api/profile") {
           return json(res, {
             profile: loadProfile(),
@@ -460,6 +464,35 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
           });
           saveOutreachCsv(loadOutreach().entries);
           return brief;
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/search") {
+        const p = z.object({ pack: z.enum(["all", "email_hiring", "funded", "local"]).default("all") }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const job = startJob("outreach-search", async () => {
+          const result = await outreachSearch(p.data.pack);
+          emit({ type: "job", jobId: job.id, state: "search only complete", at: new Date().toISOString() });
+          return result;
+        });
+        return json(res, { ok: true, jobId: job.id });
+      }
+      if (url.pathname === "/api/outreach/harness") {
+        const p = z.object({ id: z.string().min(1).max(64) }).safeParse(body);
+        if (!p.success) return bad(p.error);
+        const lead = loadOutreach().entries.find((e) => e.id === p.data.id);
+        if (!lead) return send(res, 404, "text/plain", "no such lead");
+        const job = startJob("outreach-harness", async () => {
+          const result = await draftPlaybook(lead, loadProfile(), { policy: loadPolicy() ?? undefined });
+          if (result.ok) {
+            mutateOutreach((list) => {
+              const e = list.entries.find((x) => x.id === lead.id);
+              if (e) { e.draft = result.draft; e.sendStatus = "drafted"; e.updatedAt = new Date().toISOString(); }
+              return list.entries;
+            });
+            saveOutreachCsv(loadOutreach().entries);
+          }
+          return { ok: result.ok, reason: result.ok ? undefined : result.reason, template: result.template, provider: result.outcome?.provider };
         });
         return json(res, { ok: true, jobId: job.id });
       }

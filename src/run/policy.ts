@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { DAILY, DISCOVER, OUTREACH, PATHS } from "../config.js";
+import { DAILY, DISCOVER, OUTREACH, PATHS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, WRITER_PROVIDER_IDS } from "../config.js";
 import type { QueueEntry } from "../jobs/queue.js";
 
 export const Policy = z.object({
@@ -32,6 +32,13 @@ export const Policy = z.object({
   outreachGapMs: z.array(z.number().int().nonnegative()).length(2).default([...OUTREACH.autoSendGapMs]),
   /** Stop automated sending for the day after this many bounces. */
   outreachMaxBouncesPerDay: z.number().int().min(1).max(10).default(OUTREACH.maxBouncesPerDay),
+  /** Ordered stateless writer providers; switching one off skips it without consuming quota. */
+  writerChain: z.array(z.enum(WRITER_PROVIDER_IDS)).default(WRITER_CHAIN_DEFAULT),
+  writerProviders: z.record(z.enum(WRITER_PROVIDER_IDS), z.boolean()).default(WRITER_PROVIDERS_DEFAULT),
+  writerModels: z.record(z.string(), z.string()).default({}),
+  /** Business days before a first follow-up, and the hard cap on total follow-ups. */
+  followupWaitBusinessDays: z.number().int().min(1).max(30).default(OUTREACH.followupWaitBusinessDays),
+  maxFollowUps: z.number().int().min(0).max(OUTREACH.maxFollowUps).default(OUTREACH.autoEligibleFollowUps),
   /** Let an exact match be sent without a person at the keyboard. Off by default. */
   autoApprove: z.boolean().default(false),
   /** The weakest band auto-approve may send. */

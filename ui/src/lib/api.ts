@@ -58,8 +58,16 @@ export type Policy = {
   outreachDailyCap?: number;
   outreachGapMs?: number[];
   outreachMaxBouncesPerDay?: number;
+  writerChain?: string[];
+  writerProviders?: Record<string, boolean>;
+  writerModels?: Record<string, string>;
+  followupWaitBusinessDays?: number;
+  maxFollowUps?: number;
   [key: string]: unknown;
 };
+
+export type PlaybookConversion = { delivered: number; replies: number; positive: number; outcome: number; replyRate: number; positiveReplyRate: number; outcomeRate: number };
+export type WriterProviderStatus = { id: string; installed: boolean; enabled: boolean; model: string; coolingDown: boolean; lastError?: string };
 
 export type Targets = { version?: number; boards: { ats: string; slug: string; company: string; region: string }[]; ycSlugs: string[] };
 export type ProfileData = { profile: CandidateProfile; bank: Record<string, string>; voice: string; policy: Policy | null; targets: Targets };
@@ -96,6 +104,11 @@ export type Analytics = {
     evalPassRate: number;
     topRejections: { reason: string; count: number }[];
     bySource: Record<string, { total: number; replies: number; bounced: number; replyRate: number; bounceRate: number }>;
+    playbook: {
+      delivered: number;
+      byTemplate: Record<string, PlaybookConversion>;
+      bySource: Record<string, PlaybookConversion>;
+    };
   };
   emailEval: {
     at: string; companies: number; domainCoverage: number; directPersonRate: number;
@@ -118,6 +131,7 @@ export type OutreachView = {
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
   mxStatus: string; mxCheckedAt: string;
   draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  templateUsed: string; writerUsed: string; playbookGate: string;
   rfcMessageId: string;
   funding: FundingView | null;
   followUps: { sentAt: string; subject: string; deliveryTier: string; messageId?: string; threadId?: string }[];

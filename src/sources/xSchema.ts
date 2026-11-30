@@ -76,6 +76,11 @@ export const EmailDraft = z.object({
   kind: z.enum(["initial", "followup"]),
   createdAt: z.string(),
   approved: z.boolean().default(false),
+  templateUsed: z.string().optional(),
+  writerUsed: z.string().optional(),
+  selectedProject: z.string().optional(),
+  dmDraft: z.string().optional(),
+  commentDraft: z.string().optional(),
 });
 export type EmailDraft = z.infer<typeof EmailDraft>;
 
@@ -94,6 +99,8 @@ export const FollowUpRecord = z.object({
   messageId: z.string().optional(),
   threadId: z.string().optional(),
   rfcMessageId: z.string().optional(),
+  templateUsed: z.string().optional(),
+  writerUsed: z.string().optional(),
 });
 export type FollowUpRecord = z.infer<typeof FollowUpRecord>;
 

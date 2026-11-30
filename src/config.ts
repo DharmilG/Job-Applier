@@ -92,6 +92,7 @@ export const PATHS = {
   emailEvalRuns: path.join(ROOT, "data", "runs", "email-eval.jsonl"),
   /** Detached decision-server stdout/stderr, truncated on every fresh launch. */
   decisionServerLog: path.join(ROOT, "data", "runs", "decision-server.log"),
+  outreachPlaybookExample: path.join(ROOT, "data", "outreach-playbook.example.md"),
   outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
@@ -679,6 +680,25 @@ export const OUTREACH = {
   autoSendGapMs: [4 * 60_000, 8 * 60_000] as const,
   maxBouncesPerDay: 2,
   mxCacheMs: 24 * 60 * 60_000,
+  /** Playbook follow-up cadence: 4 business days, at most 2 total, 1 auto-eligible. */
+  followupWaitBusinessDays: 4,
+  maxFollowUps: 2,
+  autoEligibleFollowUps: 1,
+} as const;
+
+/** Ordered, individually toggleable stateless CLI writer chain. No secret lives here. */
+export const WRITER_PROVIDER_IDS = ["codex", "freebuff", "antigravity", "opencode", "local", "human"] as const;
+export const WRITER_CHAIN_DEFAULT = [...WRITER_PROVIDER_IDS];
+export const WRITER_PROVIDERS_DEFAULT: Record<(typeof WRITER_PROVIDER_IDS)[number], boolean> = {
+  codex: true, freebuff: true, antigravity: true, opencode: true, local: true, human: true,
+};
+export const WRITER_MODELS_DEFAULT: Record<string, string> = {
+  codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "flash", opencode: "flash", local: "kev-4b", human: "human",
+};
+export const WRITER_HARNESS = {
+  timeoutMs: 60_000,
+  cooldownMs: 15 * 60_000,
+  sandbox: path.join(ROOT, "data", "runs", "writer-sandbox"),
 } as const;
 
 /** Public search-dork discovery. Keys stay in .env; the runner never logs them. */

@@ -1,0 +1,165 @@
+/**
+ * Stateless, on-demand CLI writer chain. No daemon, no polling, no repo access: every provider runs
+ * in an empty scratch directory and returns strictly parsed JSON. A provider that is off, missing,
+ * slow, failing or rate-limited is cooled down and the next enabled provider is tried. The chain
+ * always ends at "human", which holds the lead rather than aborting the batch.
+ */
+import { execFile } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT } from "../config.js";
+import type { Policy } from "../run/policy.js";
+import { runWriter } from "../answers/resolve.js";
+
+const run = promisify(execFile);
+export type WriterProviderId = (typeof WRITER_PROVIDER_IDS)[number];
+
+export const QUOTA_PATTERN = /(429|quota|rate.?limit|usage limit|limit exceeded|credits)/i;
+const FAIL_PATTERN = /(not found|ENOENT|timed? ?out|aborted|exit code|non-zero|invalid json|quota|rate.?limit|usage limit|limit exceeded|credits)/i;
+
+export type WriterCall = {
+  prompt: string;
+  system?: string;
+  schema: z.ZodTypeAny;
+  policy?: Policy | undefined;
+  meta?: { purpose?: "log" | "resolve" | "tailor"; jobId?: string } | undefined;
+};
+export type WriterOutcome =
+  | { ok: true; provider: WriterProviderId; value: unknown; raw: string }
+  | { ok: false; provider: WriterProviderId; reason: string; human: boolean };
+
+export type WriterDeps = {
+  now?: () => Date;
+  /** Injected for offline tests. Returns stdout; non-zero/quota errors throw. */
+  exec?: (cmd: string, args: string[], opts: { cwd: string; timeoutMs: number; stdin?: string | undefined }) => Promise<string>;
+  which?: (cmd: string) => Promise<string | null>;
+  localWrite?: (prompt: string, system: string) => Promise<string>;
+  cooldowns?: Map<string, number>;
+};
+
+/** Strips markdown fences and returns the first JSON object or array in stdout. */
+export function parseJsonLoose(stdout: string): unknown {
+  const cleaned = stdout.replace(/```(?:json)?/gi, "").trim();
+  const start = cleaned.search(/[[{]/);
+  if (start < 0) throw new Error("invalid json: no object or array");
+  const open = cleaned[start];
+  const close = open === "{" ? "}" : "]";
+  const end = cleaned.lastIndexOf(close);
+  if (end <= start) throw new Error("invalid json: unterminated");
+  return JSON.parse(cleaned.slice(start, end + 1));
+}
+
+/** The exact, verified headless invocation for each installed provider. */
+export function providerCommand(id: WriterProviderId, model: string, prompt: string): { cmd: string; args: string[]; stdin?: string } | null {
+  switch (id) {
+    case "codex":
+      // Binary was absent during flag verification; conservative best-effort, never used when not on PATH.
+      return { cmd: "codex", args: ["exec", "--json"], stdin: prompt };
+    case "freebuff":
+      // Verified: --cwd <dir>. No --trust-agents (would load repo .agents/mcp.json).
+      return { cmd: "freebuff", args: ["--cwd", WRITER_HARNESS.sandbox], stdin: prompt };
+    case "antigravity":
+      // Verified: -p/--print, --output-format json, --model, --print-timeout, --sandbox.
+      return { cmd: "agy", args: ["-p", "--sandbox", "--output-format", "json", "--model", model, "--print-timeout", String(WRITER_HARNESS.timeoutMs), prompt] };
+    case "opencode":
+      // Verified: `opencode run --format json --model provider/model <message>`.
+      return { cmd: "opencode", args: ["run", "--format", "json", "--model", model, prompt] };
+    case "local":
+    case "human":
+      return null;
+  }
+}
+
+const defaultWhich = async (cmd: string): Promise<string | null> => {
+  const finder = process.platform === "win32" ? "where" : "which";
+  try {
+    const { stdout } = await run(finder, [cmd], { timeout: 3000, windowsHide: true });
+    return String(stdout).split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
+  const { stdout } = await run(cmd, args, { cwd: opts.cwd, timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
+  return stdout;
+};
+
+const gate = (p: Policy | undefined, id: WriterProviderId): boolean =>
+  p ? (p.writerProviders[id] ?? WRITER_PROVIDERS_DEFAULT[id]) : WRITER_PROVIDERS_DEFAULT[id];
+
+const chainOf = (p: Policy | undefined): WriterProviderId[] => {
+  const chain = p?.writerChain?.length ? p.writerChain : WRITER_CHAIN_DEFAULT;
+  return [...new Set([...chain, "human" as WriterProviderId])];
+};
+
+/** Read-only PATH + cooldown readiness for the dashboard. No writer is launched. */
+export async function writerStatus(opts: { now?: () => Date; deps?: Pick<WriterDeps, "which" | "cooldowns">; policy?: Policy | undefined } = {}): Promise<Array<{ id: WriterProviderId; installed: boolean; enabled: boolean; model: string; coolingDown: boolean; lastError?: string | undefined }>> {
+  const now = opts.now ?? (() => new Date());
+  const which = opts.deps?.which ?? defaultWhich;
+  const cooldowns = opts.deps?.cooldowns ?? new Map<string, number>();
+  const chain = [...WRITER_PROVIDER_IDS];
+  const out: Array<{ id: WriterProviderId; installed: boolean; enabled: boolean; model: string; coolingDown: boolean; lastError?: string | undefined }> = [];
+  for (const id of chain) {
+    const command = providerCommand(id, WRITER_MODELS_DEFAULT[id] ?? "auto", "");
+    const installed = id === "human" || id === "local" ? true : !!(command && await which(command.cmd));
+    const until = cooldowns.get(id) ?? 0;
+    out.push({ id, installed, enabled: gate(opts.policy, id), model: WRITER_MODELS_DEFAULT[id] ?? "auto", coolingDown: until > now().getTime() });
+  }
+  return out;
+}
+
+/** Runs the enabled chain in order. Never launches anything for "human". */
+export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {}): Promise<WriterOutcome> {
+  const now = deps.now ?? (() => new Date());
+  const cooldowns = deps.cooldowns ?? new Map<string, number>();
+  const which = deps.which ?? defaultWhich;
+  const exec = deps.exec ?? defaultExec;
+  const policy = call.policy;
+  let last = "no writer produced valid JSON";
+
+  for (const id of chainOf(policy)) {
+    if (!gate(policy, id)) { last = `${id} is switched off`; continue; }
+    const until = cooldowns.get(id) ?? 0;
+    if (until > now().getTime()) { last = `${id} is cooling down`; continue; }
+
+    if (id === "human") return { ok: false, provider: "human", reason: "held for the person to write", human: true };
+    const model = (policy?.writerModels?.[id] ?? WRITER_MODELS_DEFAULT[id] ?? "auto") as string;
+
+    if (id === "local") {
+      try {
+        const raw = deps.localWrite
+          ? await deps.localWrite(call.prompt, call.system ?? "")
+          : await runWriter(call.prompt, call.system ?? "", { purpose: call.meta?.purpose ?? "log", jobId: call.meta?.jobId ?? "writer" });
+        const value = call.schema.parse(parseJsonLoose(raw));
+        return { ok: true, provider: id, value, raw };
+      } catch (err) {
+        last = String(err instanceof Error ? err.message : err);
+        cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
+        continue;
+      }
+    }
+
+    const command = providerCommand(id, model, call.prompt);
+    if (!command) { last = `${id} has no safe headless command`; continue; }
+    const found = await which(command.cmd);
+    if (!found) {
+      cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
+      last = `${command.cmd} is not installed`;
+      continue;
+    }
+    try {
+      mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
+      const raw = await exec(command.cmd, command.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
+      const value = call.schema.parse(parseJsonLoose(raw));
+      return { ok: true, provider: id, value, raw };
+    } catch (err) {
+      last = String(err instanceof Error ? err.message : err);
+      cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
+      if (QUOTA_PATTERN.test(last)) last = `${id} quota/rate limit: ${last.slice(0, 120)}`;
+      continue;
+    }
+  }
+  return { ok: false, provider: "human", reason: last.slice(0, 200) || FAIL_PATTERN.source, human: true };
+}
