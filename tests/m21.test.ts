@@ -52,6 +52,14 @@ describe("huge dropdown shortlist", () => {
     for (const key of Object.keys(criteria)) if (key !== "__none__") expect(options[Number(key.slice(1))]).toBeDefined();
   });
 
+  it("caps a long generic key list on a text field in local mode", () => {
+    process.env.JEV_PROVIDER = "local";
+    const q = questionsFor([field({ kind: "text", label: "Why do you want to work here?", options: [] })], profile);
+    const criteria = (q.f0 as { criteria: Record<string, string> }).criteria;
+    expect(estimateTokens(criteria)).toBeLessThanOrEqual(MAX_CHOICE_PROMPT_TOKENS);
+    expect(Object.keys(criteria).length).toBeLessThanOrEqual(21);
+  });
+
   it("ranks a profile-matching option above unrelated ones", () => {
     const options = Array.from({ length: 60 }, (_, i) => ({ value: `o${i}`, label: `University ${i}` }));
     options.push({ value: "match", label: "Gujarat University" });

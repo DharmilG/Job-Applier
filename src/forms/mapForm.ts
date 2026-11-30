@@ -13,7 +13,7 @@ import { hashOf, KeyedCache } from "../util/cache.js";
 import { isoOf, shapedForBox, toYmd } from "../util/dates.js";
 import type { JevClient } from "../jev/client.js";
 import { choice, noul } from "../jev/questions.js";
-import type { Answer, ChoiceAnswer, NoulAnswer, Questions } from "../jev/types.js";
+import type { Answer, ChoiceAnswer, NoulAnswer, Question, Questions } from "../jev/types.js";
 import { ALL_KEYS, isProfileKey, isSpecialKey, profileFacts, valueFor, type FieldKey } from "../profile/fieldKeys.js";
 import { monthName, sponsorshipLater, type Profile } from "../profile/schema.js";
 import { BANK_INTENTS } from "../answers/bank.js";
@@ -300,8 +300,28 @@ export function questionsFor(fields: DumpedField[], profile?: Profile): Question
         false: "A marketing or alert opt-in, or a statement that is not true of the candidate",
       });
     }
+    if (jevLocal()) capChoiceCriteria(q[f.id], f.label || f.name);
   }
   return q;
+}
+
+/** Keeps any local-mode choice question inside the ubatch budget, including long generic key lists. */
+function capChoiceCriteria(question: Question | undefined, label: string): void {
+  if (!question || question.type !== "choice" || !question.criteria) return;
+  if (estimateTokens(question.criteria) <= MAX_CHOICE_PROMPT_TOKENS) return;
+  const tokens = label.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2);
+  const scored = Object.entries(question.criteria).map(([key, value]) => {
+    const text = `${key} ${value}`.toLowerCase();
+    const points = tokens.reduce((n, t) => n + (text.includes(t) ? 3 : 0), 0) + (NEUTRAL_OPTION.test(value) ? 50 : 0);
+    return { key, value, points };
+  }).sort((a, b) => b.points - a.points || a.key.localeCompare(b.key));
+  for (const count of [20, 16, 12, 8, 5]) {
+    const picked = scored.slice(0, count);
+    const none = scored.find((s) => s.key === NONE);
+    if (none && !picked.some((s) => s.key === NONE)) picked.push(none);
+    const criteria = Object.fromEntries(picked.map((s) => [s.key, s.value]));
+    if (estimateTokens(criteria) <= MAX_CHOICE_PROMPT_TOKENS) { question.criteria = criteria; return; }
+  }
 }
 
 /** A list JEV can pick from directly: present, and short enough to show whole. */
