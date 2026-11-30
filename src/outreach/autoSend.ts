@@ -245,11 +245,13 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     if (files.policy) deliverFiles.policy = files.policy;
     const deliverDeps: { compose: ComposeClient; now: () => Date; store?: SecretStore } = { compose, now };
     if (deps.store) deliverDeps.store = deps.store;
+    // Only a previously SENT message is a real thread. A stored rfcMessageId alone proves nothing:
+    // carrying it on an initial draft made Gmail reject it and bypassed the idempotency guard.
+    const priorSent = entry.followUps.filter((f) => f.deliveryTier === "tier3_send").at(-1)?.rfcMessageId ?? entry.followUps.at(-1)?.rfcMessageId ?? "";
     try {
       await deliver({
         id: entry.id, tier, to: verification.email ?? "", subject: draft.subject, body: draft.body,
-        inReplyTo: entry.followUps.at(-1)?.rfcMessageId ?? entry.rfcMessageId,
-        references: entry.followUps.at(-1)?.rfcMessageId ?? entry.rfcMessageId,
+        ...(priorSent ? { inReplyTo: priorSent, references: priorSent } : {}),
       }, deliverFiles, deliverDeps);
       if (tier === "tier3_send") {
         summary.sent++;
