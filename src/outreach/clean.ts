@@ -5,6 +5,7 @@ import { filterContactsForDomain } from "./deepContacts.js";
 import { isAggregator } from "../sources/xDiscover.js";
 import { loadOutreach, mutateOutreach, mutateWatchlist, saveOutreachCsv } from "../sources/xDiscover.js";
 import { profileNameFromUrl } from "./findContacts.js";
+import { isHardBlocked } from "./recipientGuard.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
 
 export type CleanSummary = {
@@ -80,10 +81,12 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
 
       const target = e.domain ?? e.email?.split("@")[1] ?? "";
       if (target) {
-        const kept = filterContactsForDomain(e.contacts, target, FREEMAIL_SOURCE.has(e.sourceKind));
+        const kept = filterContactsForDomain(e.contacts, target, FREEMAIL_SOURCE.has(e.sourceKind))
+          .filter((c) => !isHardBlocked(c.email, target));
         junkEmailsRemoved += e.contacts.length - kept.length;
         e.contacts = kept;
       }
+      if (e.email && isHardBlocked(e.email, target)) { junkEmailsRemoved++; e.email = ""; }
 
       const existing = out.findIndex((x) => {
         const other = x.funding?.articleUrl ? canonicalUrl(x.funding.articleUrl) : canonicalUrl(x.tweetUrl);

@@ -3,6 +3,7 @@
  * exact evidence that produced it. Nothing here invents firstname@domain guesses.
  */
 import { z } from "zod";
+import { isHardBlocked } from "./recipientGuard.js";
 import { PublicContact } from "../sources/xSchema.js";
 
 export type Via = z.infer<typeof PublicContact>["discoveredVia"];
@@ -50,6 +51,7 @@ export function contact(email: string, via: NonNullable<Via>, evidenceSource: st
   const clean = cleanEmailAddress(email);
   if (!EMAIL.test(clean) || EXCLUDED.test(clean.split("@")[0] ?? "") || ASSET.test(clean)) return null;
   if (NOISE_DOMAINS.has(clean.split("@")[1] ?? "")) return null;
+  if (isHardBlocked(clean, clean.split("@")[1])) return null;
   return PublicContact.parse({ email: clean, roleKind: roleKindFor(clean), sourceUrl, foundAt, discoveredVia: via, evidenceSource, confidence });
 }
 
@@ -152,11 +154,35 @@ export function decodeObfuscatedText(html: string, sourceUrl: string, foundAt: s
   return out;
 }
 
+/** Next.js hydration and inline JSON payloads that hide hiring emails outside visible HTML. */
+export function extractHydrationEmails(html: string, sourceUrl: string, foundAt: string): PublicContact[] {
+  const out: PublicContact[] = [];
+  const seen = new Set<string>();
+  const blocks = [
+    ...[...html.matchAll(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1] ?? ""),
+    ...[...html.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1] ?? ""),
+  ];
+  for (const block of blocks) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(block); } catch { continue; }
+    for (const email of jsonLdEmails(parsed)) {
+      const c = contact(email, "json_ld", "hydration:json", sourceUrl, foundAt, 0.85);
+      if (c && !seen.has(c.email)) { seen.add(c.email); out.push(c); }
+    }
+  }
+  return out;
+}
+
 /** All zero-cost deep layers for one already-fetched page. */
 export function extractDeepEmails(html: string, sourceUrl: string, foundAt: string): PublicContact[] {
   const out: PublicContact[] = [];
   const seen = new Set<string>();
-  for (const c of [...decodeCfEmails(html, sourceUrl, foundAt), ...extractJsonLdEmails(html, sourceUrl, foundAt), ...decodeObfuscatedText(html, sourceUrl, foundAt)]) {
+  for (const c of [
+    ...decodeCfEmails(html, sourceUrl, foundAt),
+    ...extractJsonLdEmails(html, sourceUrl, foundAt),
+    ...extractHydrationEmails(html, sourceUrl, foundAt),
+    ...decodeObfuscatedText(html, sourceUrl, foundAt),
+  ]) {
     if (seen.has(c.email)) continue;
     seen.add(c.email);
     out.push(c);

@@ -23,32 +23,63 @@ export function targetContext(entry: OutreachEntry): string[] {
   ].filter(Boolean);
 }
 
+/** Deterministic phrase cleanup before evaluation, so a good draft is not held for one sloppy clause. */
+export function scrubPlaybook(body: string): string {
+  return body
+    .replace(/aligns with/gi, "fits")
+    .replace(/I am writing to express/gi, "I am reaching out to say")
+    .replace(/kindly let me know/gi, "please let me know")
+    .replace(/contribute to your team/gi, "join your team");
+}
+
 /** Returns every deterministic reason this draft cannot be sent. No model calls here. */
 export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "kind" | "selectedProject">, profile: Profile, entry?: OutreachEntry): string[] {
   const problems: string[] = [];
-  const lower = `${draft.subject} ${draft.body}`.toLowerCase();
-  for (const phrase of BANNED_PHRASES) if (lower.includes(phrase)) problems.push(`banned phrase: ${phrase}`);
+  const text = scrubPlaybook(draft.body);
+  const lower = `${draft.subject} ${text}`.toLowerCase();
+  const rawLower = `${draft.subject} ${draft.body}`.toLowerCase();
+  for (const phrase of BANNED_PHRASES) if (rawLower.includes(phrase)) problems.push(`banned phrase: ${phrase}`);
   for (const phrase of DOCUMENTS.machinePhrases) if (lower.includes(phrase.toLowerCase())) problems.push(`machine phrase: ${phrase}`);
 
-  const words = countWords(draft.body);
+  if (/^Hi\s+[a-z0-9]+[-_][a-z0-9]+,/im.test(text)) problems.push("broken greeting: username or hyphenated name");
+  if (/jira@|support@|noreply@/i.test(`${draft.subject} ${text}`)) problems.push("ticketing or service recipient in draft");
+  if (draft.subject.length > 68 || /\s$/.test(draft.subject)) problems.push("subject is truncated or malformed");
+  const wiki = /\b(provides|is a|is an|offers|delivers|specializes in)\b/i;
+  for (const sentence of text.split(/[.!?\n]+/)) {
+    if (wiki.test(sentence) && /^[A-Z][\w\s&-]{1,60}$/.test(sentence.trim())) {
+      problems.push(`company-definition opener: ${sentence.trim().slice(0, 40)}`);
+      break;
+    }
+  }
+  const grams = text.toLowerCase().match(/[a-z]{4,}/g) ?? [];
+  const repeats = new Map<string, number>();
+  for (let i = 0; i < grams.length - 3; i++) {
+    const key = grams.slice(i, i + 4).join(" ");
+    repeats.set(key, (repeats.get(key) ?? 0) + 1);
+  }
+  if ([...repeats.values()].some((n) => n > 1)) problems.push("repeated four-word phrase in body");
+  const words = countWords(text);
   const cap = draft.kind === "followup" ? 80 : 150;
   const floor = draft.kind === "followup" ? 0 : 80;
   if (words > cap) problems.push(`body is ${words} words, over the ${cap}-word playbook cap`);
   if (words < floor) problems.push(`body is ${words} words, under the ${floor}-word playbook minimum`);
-  const paragraphs = draft.body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   if (paragraphs.length > 4) problems.push(`${paragraphs.length} paragraphs, over the 4-paragraph cap`);
-  const links = draft.body.match(/https?:\/\//g) ?? [];
+  const links = text.match(/https?:\/\//g) ?? [];
   if (links.length > 2) problems.push(`${links.length} links, over the 2-link cap`);
 
   if (draft.selectedProject && !verifiedProjectNames(profile).includes(draft.selectedProject)) {
     problems.push(`selected project "${draft.selectedProject}" is not in the profile`);
   }
+  if (draft.selectedProject && (text.toLowerCase().match(new RegExp(draft.selectedProject.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? []).length > 1) {
+    problems.push("selected project repeated in body");
+  }
 
   if (entry) {
     const open = [{ selector: "draft", label: "Cold email", kind: "textarea" as const, question: "", hint: "", required: true, maxLength: null, options: [], why: "draft" }];
-    const resolution = { verdict: "ready" as const, reason: "", answers: [{ selector: "draft", value: draft.body, reusable: false }] };
+    const resolution = { verdict: "ready" as const, reason: "", answers: [{ selector: "draft", value: text, reusable: false }] };
     const extra = targetContext(entry);
-    extra.push("API Node React TypeScript PostgreSQL Redis Python Go");
+    extra.push("API Node React TypeScript PostgreSQL Redis Python Go Portfolio GitHub LinkedIn");
     const found = claimProblems(resolution, profile, null, open, extra).problems;
     for (const p of found.slice(0, 4)) problems.push(`unverified claim: ${p}`);
   }

@@ -100,6 +100,18 @@ export async function discoverGithubContacts(org: string, domain: string, deps: 
     if (!name || !/^[A-Za-z0-9_.-]+$/.test(name)) continue;
     await collect(`https://api.github.com/repos/${encodeURIComponent(safeOrg)}/${encodeURIComponent(name)}/commits?per_page=5`);
   }
+  // Turn a GitHub login into a real public display name when GitHub exposes one.
+  for (const c of out) {
+    const login = (c.name ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]{1,38}$/.test(login) || /\s/.test(login)) continue;
+    try {
+      const user = await getJson(`https://api.github.com/users/${encodeURIComponent(login)}`, headers) as { name?: string } | null;
+      const display = user?.name?.trim();
+      if (display && /^[A-Z][a-z]{1,18}(\s[A-Z][a-z]{1,18})?$/.test(display)) c.name = display;
+    } catch {
+      /* a missing profile keeps the login; the greeting sanitizer will not use it */
+    }
+  }
   return out;
 }
 

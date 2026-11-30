@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeCfEmail, decodeCfEmails, extractJsonLdEmails, decodeObfuscatedText, extractDeepEmails, extractSitemapUrls } from "../src/outreach/deepContacts.js";
+import { decodeCfEmail, decodeCfEmails, extractJsonLdEmails, decodeObfuscatedText, extractDeepEmails, extractHydrationEmails, extractSitemapUrls } from "../src/outreach/deepContacts.js";
 import { githubOrgFromHtml, githubEmailsFromData, discoverGithubContacts } from "../src/outreach/githubContacts.js";
 import { hunterEmails, hunterQueryUrl } from "../src/outreach/paidEmailApis.js";
 import { findContacts, domainEmailQuery } from "../src/outreach/findContacts.js";
@@ -63,6 +63,15 @@ describe("JSON-LD and text de-obfuscation", () => {
       + "<loc>https://acme.invalid/blog/post</loc>";
     expect(extractSitemapUrls(xml)).toHaveLength(10);
     expect(extractSitemapUrls(xml)).not.toContain("https://acme.invalid/blog/post");
+  });
+});
+
+describe("SPA hydration extraction", () => {
+  it("finds a hidden hiring email in __NEXT_DATA__ and drops security@ from well-known text", () => {
+    const html = `<script id="__NEXT_DATA__" type="application/json">{"props":{"careersEmail":"jobs@acme.invalid","security":"security@acme.invalid"}}</script>`;
+    const found = extractHydrationEmails(html, "https://acme.invalid", "2026-11-30T00:00:00Z").map((c) => c.email);
+    expect(found).toContain("jobs@acme.invalid");
+    expect(found).not.toContain("security@acme.invalid");
   });
 });
 

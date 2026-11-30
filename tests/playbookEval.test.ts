@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProfileSchema } from "../src/profile/schema.js";
-import { pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, verifiedProjectNames, PlaybookBlanksSchema, type PlaybookBlanks } from "../src/outreach/playbook.js";
+import { pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, verifiedProjectNames, PlaybookBlanksSchema, greetingFor, cleanRole, cleanCompanyName, type PlaybookBlanks, type PlaybookSlots } from "../src/outreach/playbook.js";
 import { playbookProblems } from "../src/outreach/playbookEval.js";
 import { outreachQuality } from "../src/run/analytics.js";
 import { draftPlaybook } from "../src/outreach/playbookDraft.js";
@@ -50,10 +50,10 @@ describe("deterministic rendering", () => {
     const dm = renderPlaybookOutreach("dm", slots, blanks());
     const follow = renderPlaybookOutreach("followup", slots, blanks());
     expect(founder.subject).toContain("Interested in building with");
-    expect(role.subject).toContain("Backend intern at Example Labs");
+    expect(role.subject).toContain("Backend at Example Labs");
     expect(referral.subject).toContain("Quick question about");
     expect(dm.body).toBe("");
-    expect(dm.dmDraft).toContain("portfolio");
+    expect(dm.dmDraft).toMatch(/Portfolio:/i);
     expect(follow.subject).toContain("Re:");
     for (const r of [founder, role, referral]) {
       expect(words(r.body)).toBeGreaterThanOrEqual(80);
@@ -110,6 +110,49 @@ describe("playbook truth gates", () => {
     expect(follow.join(" ")).toMatch(/80-word/);
     const links = playbookProblems({ subject: "s", body: `${good.body}\n\nhttps://a.invalid https://b.invalid https://c.invalid`, kind: "initial" }, profile);
     expect(links.join(" ")).toMatch(/2-link cap/);
+  });
+});
+
+describe("exact templates and clean formatting", () => {
+  const slots: PlaybookSlots = {
+    ...deterministicSlots(entry(), profile), name: "odoo", contactName: "hapt-odoo",
+    role: "Odoo Software Developer Job for Fresher in Gandhinagar",
+    portfolioUrl: "https://portfolio.invalid", githubUrl: "https://github.invalid", linkedinUrl: "https://linkedin.invalid",
+  };
+  const b = blanks();
+  const goodBody = renderPlaybookOutreach("founder_startup", slots, b).body;
+
+  it("cleans company and role and rejects username greetings", () => {
+    expect(cleanCompanyName("odoo")).toBe("Odoo");
+    expect(cleanRole("Odoo Software Developer Job for Fresher in Gandhinagar")).toBe("Software Developer");
+    expect(greetingFor("hapt-odoo", "odoo")).toBe("Hi Odoo team,");
+    expect(greetingFor("Aarav", "odoo")).toBe("Hi Aarav,");
+  });
+
+  it("renders templates 1, 2, 3, 5 and 6 with bounded subjects and links", () => {
+    const founder = renderPlaybookOutreach("founder_startup", slots, b);
+    const role = renderPlaybookOutreach("role_hiring", slots, b);
+    const referral = renderPlaybookOutreach("referral", slots, b);
+    const dm = renderPlaybookOutreach("dm", slots, b);
+    const follow = renderPlaybookOutreach("followup", { ...slots, originalSubject: "Original" }, b);
+    expect(founder.subject).toBe("Interested in building with Odoo");
+    expect(role.subject).toContain("Software Developer at Odoo");
+    expect(referral.subject).toContain("Quick question about");
+    expect(follow.subject).toBe("Re: Original");
+    expect(dm.dmDraft).toContain("Portfolio:");
+    for (const r of [founder, role, referral]) {
+      expect(r.subject.length).toBeLessThanOrEqual(68);
+      expect((r.body.match(/https?:\/\//g) ?? []).length).toBeLessThanOrEqual(2);
+      expect(greetingFor(slots.contactName, slots.name)).toBe("Hi Odoo team,");
+    }
+  });
+
+  it("rejects Wikipedia openers and repeated project sentences", () => {
+    const bad = { subject: "s", body: `Odoo provides a suite of business apps.`, kind: "initial" as const };
+    const problems = playbookProblems({ ...bad, selectedProject: project }, profile, entry());
+    expect(problems.join(" ")).toMatch(/definition opener/);
+    const repeated = playbookProblems({ subject: "s", body: `${goodBody} I built ${project} again with ${project}.`, kind: "initial" as const, selectedProject: project }, profile);
+    expect(repeated.join(" ")).toMatch(/repeated/);
   });
 });
 

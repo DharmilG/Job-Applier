@@ -48,6 +48,12 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   const template = pickOutreachTemplate(target, contact);
   const slots = deterministicSlots(target, profile, contact);
   const verified = verifiedProjectNames(profile);
+  // Exact tech per project, so the model cannot attach an unverified tool to a project.
+  const projectStacks = Object.fromEntries(profile.projects.map((p) => {
+    const text = (p.bullets ?? []).join(" ").toLowerCase();
+    const stack = slots.verifiedSkills.filter((s) => text.includes(s.toLowerCase()) || text.includes(s.split(".")[0]?.toLowerCase() ?? ""));
+    return [p.name, stack.slice(0, 6)];
+  }));
   const postSnippet = [target.roleSummary, target.dmMethod, target.replySnippet].filter(Boolean).join(" | ").slice(0, 400);
   if (!target.researchBrief && !target.funding && !postSnippet) {
     return { ok: false, reason: "no verified company context: add a research brief, funding note, or post snippet", template };
@@ -60,13 +66,14 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     verifiedSnippet: postSnippet,
     verifiedSkills: slots.verifiedSkills,
     verifiedProjects: verified,
+    verifiedProjectStacks: projectStacks,
     allowedTemplates: [template],
   };
   const prompt = JSON.stringify({
     task: "Fill the outreach playbook blanks as JSON.",
     companyFacts: state,
     fields: {
-      productObservation: "One specific sentence about this company's product or problem. Only from productFacts.",
+      productObservation: "A short phrase of 5-14 words about this company's product, taken only from companyFacts. Not a full definition sentence.",
       selectedProjectName: "Exactly one name from verifiedProjects.",
       relevanceLine: "One sentence connecting your verified stack and selected project to their work.",
       followupReason: template === "followup" ? "One short reason you are still interested." : "",
@@ -85,7 +92,15 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
 
   if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome, providerErrors: outcome.providerErrors };
 
-  const blanks = outcome.value as PlaybookBlanks;
+  let blanks = outcome.value as PlaybookBlanks;
+  if (!blanks.productObservation.trim()) {
+    const retry = await writeWithFallback({
+      prompt: `${prompt}\nCORRECTION: productObservation was empty. Return it as a short 5-14 word phrase from companyFacts only, never empty.`,
+      system: SYSTEM, schema: PlaybookBlanksSchema, policy: opts.policy, meta: { purpose: "log", jobId: entry.id },
+    }, opts.deps ?? {});
+    if (retry.ok) blanks = retry.value as PlaybookBlanks;
+    else return { ok: false, reason: "writer returned an empty productObservation twice", template, outcome: retry, providerErrors: retry.ok ? [] : retry.providerErrors };
+  }
   const chosen = verified.find((p) => p.toLowerCase() === blanks.selectedProjectName.trim().toLowerCase());
   if (!chosen) return { ok: false, reason: `selected project "${blanks.selectedProjectName}" is not verified in the profile`, template, outcome };
   const canonical: PlaybookBlanks = { ...blanks, selectedProjectName: chosen };

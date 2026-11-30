@@ -120,7 +120,7 @@ export const OutreachEntry = z.object({
   founderHandle: z.string().min(1),
   company: z.string().optional(),
   domain: z.string().optional(),
-  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post", "funded_radar", "local_company", "email_hiring"]).default("x"),
+  sourceKind: z.enum(["x", "company_seed", "manual_domain", "dork_post", "funded_radar", "local_company", "email_hiring", "gullyhire"]).default("x"),
   funding: FundingInfo.optional(),
   mxStatus: z.enum(["valid", "invalid", "unchecked"]).optional(),
   mxCheckedAt: z.string().optional(),

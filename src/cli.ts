@@ -39,6 +39,7 @@ import { installRedaction } from "./util/redact.js";
 import { discover } from "./discover.js";
 import { recordPackRun, runDorkPack } from "./sources/searchDorks.js";
 import { LOCAL_PACKS, runLocalPack, type LocalPack } from "./sources/localCompanies.js";
+import { runGullyhire } from "./sources/gullyhire.js";
 import { runFundedRadar } from "./sources/fundedStartups.js";
 import { discoverX, loadOutreach, mutateOutreach, saveOutreachCsv } from "./sources/xDiscover.js";
 import { findContacts } from "./outreach/findContacts.js";
@@ -112,6 +113,18 @@ program
     for (const name of names) out.push(await runLocalPack({ pack: name, now: new Date() }));
     if (o.json) return console.log(JSON.stringify(out, null, 2));
     console.log(out.map((r) => `${r.pack}: ${r.found} results, ${r.leads} leads`).join("\n"));
+  });
+
+program
+  .command("gullyhire")
+  .description("Polite read-only India fresher/city discovery from gullyhire.in (robots.txt respected)")
+  .option("--cities <list>", "comma-separated cities, e.g. ahmedabad,bengaluru")
+  .option("--limit <n>", "max roles per page", int, 30)
+  .option("--json", "print the result as JSON")
+  .action(async (o: { cities?: string; limit?: number; json?: boolean }) => {
+    const result = await runGullyhire({ cities: o.cities?.split(",").map((s) => s.trim()).filter(Boolean), limit: o.limit });
+    if (o.json) return console.log(JSON.stringify({ jobs: result.jobs.length, companies: result.companies.length, seeds: result.seeds, hand: result.hand, pages: result.pages }, null, 2));
+    console.log(`GullyHire: ${result.pages} pages, ${result.jobs} software fresher roles, ${result.companies} companies, ${result.seeds} boards seeded, ${result.hand} Apply by Hand.`);
   });
 
 program

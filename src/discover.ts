@@ -18,6 +18,7 @@ import { entryFor, KEPT_ON_REDISCOVERY, loadQueue, mutateQueue, sortEntries, typ
 import { withStore } from "./util/store.js";
 import { waitForCoolGpu } from "./util/gpuTelemetry.js";
 import { recordDiscoverStat } from "./run/analytics.js";
+import { gullyhireJobs, runGullyhire } from "./sources/gullyhire.js";
 
 /** Jobs whose earlier rating still stands: a run or a person already settled them. */
 const NOT_RERATED: readonly QueueStatus[] = KEPT_ON_REDISCOVERY.filter((s) => s !== "needs_review" && s !== "in_progress");
@@ -136,6 +137,14 @@ export async function collectJobs(opts: DiscoverOptions = {}): Promise<Job[]> {
   ]);
   log(`[sources] NA lists ${na ? "on" : "off"}; simplify ${simplify.length}, github lists ${readmes.length}, jobswithpay ${jobsWithPay.length}`);
   jobs.push(...simplify, ...readmes, ...jobsWithPay, ...india, ...remote, ...yc);
+  try {
+    const gh = await runGullyhire({ log });
+    const converted = gullyhireJobs(gh.jobs);
+    log(`[sources] gullyhire: ${converted.length} software fresher roles`);
+    jobs.push(...converted);
+  } catch (e) {
+    log(`[sources] gullyhire failed: ${String(e)}`);
+  }
   // Before boards are worked out from the links: a short link hides which board a job is on.
   if (opts.boards !== false) await resolveShortLinks(jobs, { log });
 

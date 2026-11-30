@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry, PublicContact } from "../sources/xSchema.js";
 
-export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral", "dm", "followup"] as const;
+export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral", "freelance_client", "dm", "followup"] as const;
 export type PlaybookTemplate = (typeof PLAYBOOK_TEMPLATES)[number];
 
 export const PlaybookBlanksSchema = z.object({
@@ -25,6 +25,7 @@ export type PlaybookSlots = {
   githubUrl: string;
   linkedinUrl: string;
   originalSubject: string;
+  candidateRole: string;
   verifiedSkills: string[];
   verifiedProjects: string[];
 };
@@ -60,61 +61,111 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
     githubUrl: profile.links?.github ?? "",
     linkedinUrl: profile.links?.linkedin ?? "",
     originalSubject: entry.draft?.subject ?? entry.followUps.at(-1)?.subject ?? "",
+    candidateRole: "full stack developer",
     verifiedSkills: skills,
     verifiedProjects: verifiedProjectNames(profile),
   };
 }
 
-const paras = (...parts: string[]): string => parts.filter((s) => s.trim().length > 0).join("\n\n");
+const paras = (...parts: string[]): string[] => parts.filter((s) => s.trim().length > 0);
+const ROLE_WORDS = new Set(["jobs", "team", "admin", "jira", "careers", "hiring", "founder", "support", "hello", "info", "contact"]);
 
-/** Assembles Context -> Relevance -> Proof -> Small Ask in a fixed order. */
-export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
-  const skill = slots.verifiedSkills.slice(0, 5).join(", ");
-  const proof = slots.verifiedProjects.slice(0, 3).join(", ");
-  // Each template gets at most two links, never all three.
-  const chosenLinks = template === "founder_startup" ? [slots.portfolioUrl, slots.githubUrl]
-    : template === "role_hiring" ? [slots.linkedinUrl, slots.portfolioUrl]
-      : template === "referral" || template === "dm" ? [slots.portfolioUrl]
-        : [];
-  const links = chosenLinks.filter(Boolean).slice(0, 2).join(" · ");
-  const greeting = slots.contactName ? `Hi ${slots.contactName},` : "Hi,";
-  const other = slots.verifiedProjects.filter((p) => p !== blanks.selectedProjectName).slice(0, 2).join(", ");
-
-  if (template === "followup") {
-    const subject = `Re: ${slots.originalSubject || `${slots.role} at ${slots.name}`}`;
-    const body = paras(
-      `${greeting}\n${blanks.followupReason || "I wanted to follow up briefly on my earlier note."}`,
-      `I am still interested in the ${slots.role} role at ${slots.name}. If the timing is not right, I understand completely.`,
-      `Best,\n${slots.yourName}${links ? ` · ${links}` : ""}`,
-    );
-    return { subject, body, dmDraft: renderDm(blanks).dmDraft, commentDraft: blanks.commentDraft, template };
-  }
-
-  if (template === "dm") return { subject: "", body: "", ...renderDm(blanks), template };
-
-  const subject = template === "founder_startup"
-    ? `Interested in building with ${slots.name}`
-    : template === "referral"
-      ? `Quick question about ${slots.role} at ${slots.name}`
-      : `${slots.role} at ${slots.name} | ${slots.verifiedSkills[0] ?? "Backend"}`;
-
-  const context = blanks.productObservation;
-  const relevance = `${blanks.relevanceLine} My day-to-day stack is ${skill || "TypeScript and Node.js"}.`;
-  const evidence = `I built ${blanks.selectedProjectName}${other ? `, along with ${other}` : ""}${proof ? `, and I have worked across ${proof}` : ""}.`;
-  const ask = template === "referral"
-    ? `If you are open to it, I would appreciate a pointer to whoever is hiring for ${slots.role}, or a short note I can quote.`
-    : `If you are reviewing ${slots.role} applications, I would value a short conversation. I can share code and a brief demo whenever suits you.`;
-  const body = paras(
-    `${greeting}\n${context}`,
-    `${relevance} ${evidence}`,
-    ask,
-    `Best,\n${slots.yourName}${links ? ` · ${links}` : ""}`,
-  );
-  return { subject, body, dmDraft: renderDm(blanks).dmDraft, commentDraft: blanks.commentDraft, template };
+/** Proper company name, never a raw domain or GitHub login. */
+export function cleanCompanyName(raw: string): string {
+  const name = (raw ?? "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`]/g, "").trim();
+  if (!name) return "the company";
+  if (name !== name.toLowerCase() && /[A-Z]/.test(name)) return name.slice(0, 60);
+  return name.split(/[\s._-]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ").slice(0, 60);
 }
 
-function renderDm(blanks: PlaybookBlanks): { dmDraft: string; commentDraft: string } {
-  const hook = blanks.dmBlanks.hookLine || "Hi, I saw your hiring post and wanted to reach out.";
-  const skill = blanks.dmBlanks.skillLine || "I build backend services with Node.js and TypeScript.";
-  return { dmDraft: paras(hook, skill, "Happy to share my portfolio if useful."), commentDraft: blanks.commentDraft };
+/** Drops city/experience/urgency noise from a posting title. */
+export function cleanRole(raw: string): string {
+  return (raw ?? "")
+    .replace(/\b(job for fresher[^,]*|fresher\s*0[-–]\d+\s*y|urgent hiring|walk[- ]?in|immediate joiner|internship|intern)\b/gi, "")
+    .replace(/\b(in|at|for)\s+(Bengaluru|Bangalore|Ahmedabad|Gandhinagar|Pune|Mumbai|Hyderabad|Delhi|Delhi NCR|Gurugram|Gurgaon|Noida|Chennai|Kolkata|Remote|India)\b/gi, "")
+    .replace(/[-–—]\s*(Remote|Hybrid|Onsite|In-office)\b/gi, "")
+    .replace(/^[A-Z][a-z]+\s+(?=[A-Z])/, "")
+    .replace(/\s{2,}/g, " ").replace(/^[\s,|–-]+|[\s,|–-]+$/g, "").trim().slice(0, 60) || "Engineering role";
+}
+
+/** Only a verified human display name earns a personal greeting. */
+export function greetingFor(rawName: string, company: string): string {
+  const name = (rawName ?? "").trim();
+  const clean = cleanCompanyName(company);
+  if (/^[A-Z][a-z]{1,18}$/.test(name) && !ROLE_WORDS.has(name.toLowerCase()) && !name.toLowerCase().includes(clean.toLowerCase())) return `Hi ${name},`;
+  return `Hi ${clean} team,`;
+}
+
+const shortenSubject = (s: string): string => {
+  const clean = s.replace(/\s{2,}/g, " ").trim();
+  if (clean.length <= 68) return clean;
+  const cut = clean.slice(0, 68);
+  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
+};
+
+/** Assembles the six fixed playbook templates from verified slots and model-filled blanks. */
+export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
+  const company = cleanCompanyName(slots.name);
+  const role = cleanRole(slots.role);
+  const greeting = greetingFor(slots.contactName, company);
+  const skills2 = slots.verifiedSkills.slice(0, 2).join(" and ") || "TypeScript and Node.js";
+  const project = blanks.selectedProjectName;
+  const obs = blanks.productObservation.replace(/[.!?]+$/, "");
+  const relevance = blanks.relevanceLine.replace(/[.!?]+$/, "");
+
+  if (template === "dm") {
+    const dmDraft = `Hey ${slots.contactName || "there"}, I came across ${company} and found your work on ${obs} interesting. I'm a ${slots.candidateRole} with experience in ${skills2}, and I've built ${project}. I'd love to connect and explore whether there could be a fit with your team. Portfolio: ${slots.portfolioUrl}`;
+    return { subject: "", body: "", dmDraft, commentDraft: blanks.commentDraft, template };
+  }
+
+  if (template === "followup") {
+    const subject = shortenSubject(`Re: ${slots.originalSubject || `${role} at ${company}`}`);
+    const body = paras(
+      `${greeting}\nJust following up on my previous email about ${role}.`,
+      `I'm still interested because ${blanks.followupReason || "the role matches my backend work"}, and I thought my experience with ${project} might be worth considering.`,
+      `Would this be relevant to your team at the moment?\nThanks,\n${slots.yourName}`,
+    ).join("\n\n");
+    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+  }
+
+  if (template === "freelance_client") {
+    const subject = shortenSubject(`An idea for ${company}`);
+    const body = paras(
+      `${greeting}\nI came across ${company} and noticed ${obs}.`,
+      `I'm a ${slots.candidateRole} who has built ${project} using ${skills2}. ${relevance}.`,
+      `I have a small idea that could help with that. Would it be useful to share a short note?\nThanks,\n${slots.yourName}`,
+    ).join("\n\n");
+    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+  }
+
+  if (template === "founder_startup") {
+    const subject = shortenSubject(`Interested in building with ${company}`);
+    const body = paras(
+      `${greeting}\nI came across ${company} and found your work on ${obs} interesting.`,
+      `I'm a full stack developer with experience building ${project} using ${skills2}. ${relevance}, and I believe my experience could be useful to what you're building.`,
+      `I'd love to explore whether I could contribute to your team. Are you currently open to bringing on developers?`,
+      `Portfolio: ${slots.portfolioUrl}\nGitHub: ${slots.githubUrl}\nThanks,\n${slots.yourName}`,
+    ).join("\n\n");
+    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+  }
+
+  if (template === "referral") {
+    const subject = shortenSubject(`Quick question about ${role} at ${company}`);
+    const body = paras(
+      `${greeting}\nI came across the ${role} opening at ${company} and noticed that you work there.`,
+      `My experience includes ${skills2}, particularly ${slots.verifiedSkills[0] ?? "backend"}. I've also worked on ${project} (${relevance}).`,
+      `Here's my portfolio for context: ${slots.portfolioUrl}.`,
+      `If you think my profile could be a fit, would you be comfortable referring me?\nThanks for your time!\n${slots.yourName}`,
+    ).join("\n\n");
+    return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
+  }
+
+  const subject = shortenSubject(`${role} at ${company} | ${slots.verifiedSkills[0] ?? project}`);
+  const body = paras(
+    `${greeting}\nI came across the ${role} opportunity at ${company} and wanted to reach out directly.`,
+    `I'm a ${slots.candidateRole} with hands-on experience in ${skills2}. I've worked on ${project}, where I ${relevance}.`,
+    `Here's my work for context — code and a short demo are available on request.`,
+    `Are you still considering candidates for this position? I'd love to be considered.\nThanks,\n${slots.yourName}\nLinkedIn: ${slots.linkedinUrl}\nPortfolio: ${slots.portfolioUrl}`,
+  ).join("\n\n");
+  return { subject, body, dmDraft: "", commentDraft: blanks.commentDraft, template };
 }

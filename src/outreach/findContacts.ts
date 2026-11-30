@@ -5,6 +5,7 @@ import { getText } from "../util/http.js";
 import { PublicContact, PublicPerson } from "../sources/xSchema.js";
 import { searchQuery } from "../sources/searchDorks.js";
 import { cleanEmailAddress, extractDeepEmails, extractSitemapUrls, filterContactsForDomain, isDecisionMaker, normalizeScraped, roleKindFor } from "./deepContacts.js";
+import { isHardBlocked } from "./recipientGuard.js";
 import { discoverGithubContacts, githubOrgFromHtml } from "./githubContacts.js";
 import { hunterEmails, snovEmails } from "./paidEmailApis.js";
 import { checkMx, type MxResolver } from "./verify.js";
@@ -45,7 +46,7 @@ export function extractEmails(html: string, sourceUrl: string, foundAt: string):
   const found = new Set<string>();
   for (const raw of normalizeScraped(html).match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g) ?? []) {
     const email = cleanEmailAddress(raw);
-    if (!email || EXCLUDED.test(email.split("@")[0] ?? "") || ASSET.test(email)) continue;
+    if (!email || EXCLUDED.test(email.split("@")[0] ?? "") || ASSET.test(email) || isHardBlocked(email, email.split("@")[1])) continue;
     found.add(email);
   }
   return [...found].map((email) => PublicContact.parse({
@@ -102,7 +103,7 @@ export function extractAtsLinks(html: string): string[] {
 
 /** The single capped public dork used only when cheaper layers found no decision maker. */
 export function domainEmailQuery(domain: string): string {
-  return `"@${domain}" ("founder" OR "CTO" OR "careers" OR "hiring" OR "talent" OR "HR" OR "apply") -"users.noreply.github.com"`;
+  return `"@${domain}" ("founder" OR "CTO" OR "careers" OR "hiring" OR "talent" OR "HR" OR "apply") (site:notion.site OR site:notion.so OR site:ycombinator.com OR site:wellfound.com OR site:substack.com OR filetype:pdf OR site:github.com) -"users.noreply.github.com"`;
 }
 
 export type DeepDiscoveryDeps = {
@@ -160,6 +161,17 @@ export async function findContacts(input: string | string[], now = () => new Dat
       for (const url of extractSitemapUrls(xml)) await fetchPage(url);
     } catch {
       /* no sitemap is not an error */
+    }
+    // Well-known text files often publish real hiring addresses outside the HTML body.
+    for (const well of ["/robots.txt", "/humans.txt", "/.well-known/security.txt"]) {
+      try {
+        const text = await get(`https://${domain}${well}`, { cacheMs: OUTREACH.pageCacheMs });
+        for (const c of extractDeepEmails(text, `https://${domain}${well}`, foundAt)) {
+          if (!emails.has(c.email)) emails.set(c.email, c);
+        }
+      } catch {
+        /* optional */
+      }
     }
 
     // Layer 2: public GitHub org and commit authors on the company's own domain.

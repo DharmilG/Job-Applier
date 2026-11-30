@@ -4,6 +4,7 @@ import { z } from "zod";
 import { PATHS } from "../config.js";
 import { withStore } from "../util/store.js";
 import { findContacts } from "../outreach/findContacts.js";
+import { classifyRecipientEmail, getBadInboxRejections, resetBadInboxRejections } from "../outreach/recipientGuard.js";
 
 export const GoldCompany = z.object({
   domain: z.string().min(1),
@@ -25,6 +26,9 @@ export const EmailEvalSummary = z.object({
   recall: z.number().min(0).max(1),
   precision: z.number().min(0).max(1),
   layerLift: z.record(z.string(), z.number().int()),
+  badInboxRejections: z.number().int(),
+  sendableRate: z.number().min(0).max(1),
+  autoSendEligibleRate: z.number().min(0).max(1),
   details: z.array(z.object({
     domain: z.string(), found: z.number().int(), expected: z.number().int(),
     missed: z.array(z.string()), falsePositives: z.array(z.string()),
@@ -72,6 +76,9 @@ export async function runEmailEval(set: EmailEvalSet, deps: EmailEvalDeps = {}):
   let validTotal = 0;
   let hits = 0;
   let expectedTotal = 0;
+  let sendable = 0;
+  let autoSendEligible = 0;
+  resetBadInboxRejections();
 
   for (const company of set.companies) {
     const found = (await discover(company.domain)).filter((c) => c.mxStatus === "valid");
@@ -81,6 +88,9 @@ export async function runEmailEval(set: EmailEvalSet, deps: EmailEvalDeps = {}):
     if (found.length) covered++;
     for (const c of found) {
       if (c.roleKind !== "general") direct++;
+      const tier = classifyRecipientEmail(c.email, company.domain);
+      if (tier !== "blocked") sendable++;
+      if (tier === "auto_ok" && c.mxStatus === "valid") autoSendEligible++;
       const layer = c.discoveredVia ?? "html";
       layerLift[layer] = (layerLift[layer] ?? 0) + 1;
     }
@@ -105,6 +115,9 @@ export async function runEmailEval(set: EmailEvalSet, deps: EmailEvalDeps = {}):
     recall: div(hits, expectedTotal),
     precision: div(hits, validTotal),
     layerLift,
+    badInboxRejections: getBadInboxRejections(),
+    sendableRate: div(sendable, validTotal),
+    autoSendEligibleRate: div(autoSendEligible, validTotal),
     details,
   });
   withStore(() => {
@@ -122,6 +135,7 @@ export function formatEmailEval(s: EmailEvalSummary): string {
   return [
     `Email discovery: ${s.companies} companies · coverage ${pct(s.domainCoverage)} · direct-person ${pct(s.directPersonRate)}`,
     `Gold set: recall ${pct(s.recall)} · precision ${pct(s.precision)}`,
+    `Bad-inbox rejections ${s.badInboxRejections} · sendable ${pct(s.sendableRate)} · auto-send eligible ${pct(s.autoSendEligibleRate)}`,
     `Layer lift: ${layers}`,
   ].join("\n");
 }

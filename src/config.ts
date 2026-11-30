@@ -703,6 +703,15 @@ export const WRITER_PROVIDERS_DEFAULT: Record<(typeof WRITER_PROVIDER_IDS)[numbe
 export const WRITER_MODELS_DEFAULT: Record<string, string> = {
   codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "gemini-3.8-flash-low", opencode: "gemini-3.8-flash-low", local: "kev-4b", human: "human",
 };
+/** Polite India city/fresher source. Paths are read-only public listing pages. */
+export const GULLYHIRE = {
+  base: "https://gullyhire.in",
+  paths: ["fresher-jobs/ahmedabad", "fresher-jobs/bengaluru", "fresher-jobs/pune", "fresher-jobs/mumbai", "fresher-jobs/hyderabad", "fresher-jobs/delhi-ncr", "internships", "remote-jobs"],
+  delayMs: 1000,
+  maxPages: 8,
+  maxAgeDays: 30,
+} as const;
+
 /** Mega-cap platforms are never cold-email targets for local-company outreach. */
 export const MEGA_CAP_DOMAINS = new Set(["google.com", "microsoft.com", "amazon.com", "apple.com", "meta.com", "facebook.com"]);
 

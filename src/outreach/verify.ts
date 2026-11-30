@@ -4,6 +4,7 @@ import { resolveMx as dnsResolveMx } from "node:dns/promises";
 import { z } from "zod";
 import { OUTREACH, PATHS } from "../config.js";
 import { withStore, writeAtomic } from "../util/store.js";
+import { isHardBlocked } from "./recipientGuard.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
 
 export type MxResolver = (domain: string) => Promise<{ exchange: string; priority: number }[]>;
@@ -66,7 +67,7 @@ export async function verifyOutreachTarget(
   const email = (entry.email ?? "").trim().toLowerCase();
   if (!EMAIL.test(email)) return { ok: false, reason: "invalid_email", mxStatus: "unchecked" };
   const [local, domain] = email.split("@") as [string, string];
-  if (BLOCKED_LOCAL.test(local) || DISPOSABLE.test(domain)) return { ok: false, reason: "blocked_recipient", email, domain, mxStatus: "unchecked" };
+  if (BLOCKED_LOCAL.test(local) || DISPOSABLE.test(domain) || isHardBlocked(email, domain)) return { ok: false, reason: "blocked_recipient", email, domain, mxStatus: "unchecked" };
 
   const others = allEntries.filter((e) => e.id !== entry.id);
   if (others.some((e) => (e.email ?? "").toLowerCase() === email && (e.followUpCount > 0 || ["emailed", "replied", "interview"].includes(e.status)))) {

@@ -33,6 +33,7 @@ import { verifyOutreachTarget } from "../outreach/verify.js";
 import { evalOutreachDraft } from "../outreach/evalDraft.js";
 import { runOutreach } from "../outreach/autoSend.js";
 import { outreachSearch } from "../outreach/search.js";
+import { runGullyhire } from "../sources/gullyhire.js";
 import { draftPlaybook } from "../outreach/playbookDraft.js";
 import { findPeopleFor, loadDiscoverMeta, recordPackRun, runDorkPack, searchStatus } from "../sources/searchDorks.js";
 import { runFundedRadar } from "../sources/fundedStartups.js";
@@ -309,6 +310,14 @@ export function startReportServer(port: number = REPORT.port, uiDist: string = U
         if (!p.success) return bad(p.error);
         recordFeedback(p.data.id, p.data.verdict);
         return json(res, { ok: true });
+      }
+      if (url.pathname === "/api/gullyhire") {
+        const job = startJob("gullyhire", async () => {
+          const result = await runGullyhire({ limit: 30 });
+          emit({ type: "job", jobId: job.id, state: "gullyhire complete", at: new Date().toISOString() });
+          return { jobs: result.jobs.length, companies: result.companies.length, seeds: result.seeds, hand: result.hand };
+        });
+        return json(res, { ok: true, jobId: job.id });
       }
       if (url.pathname === "/api/discover/dorks") {
         const p = z.object({ pack: z.enum(["india_roles", "global_remote", "email_hiring"]).default("india_roles") }).safeParse(body);

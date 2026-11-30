@@ -113,6 +113,7 @@ export type Analytics = {
   emailEval: {
     at: string; companies: number; domainCoverage: number; directPersonRate: number;
     recall: number; precision: number; layerLift: Record<string, number>;
+    badInboxRejections: number; sendableRate: number; autoSendEligibleRate: number;
     details: { domain: string; found: number; expected: number; missed: string[]; falsePositives: string[] }[];
   } | null;
   gpu: { tempC: number | null; vramUsedMiB: number | null; vramTotalMiB: number | null; utilPct: number | null; sampledAt: string };

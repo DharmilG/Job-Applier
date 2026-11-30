@@ -117,6 +117,10 @@ export default function Discover({ onGoOutreach }: { onGoOutreach: () => void })
               <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">Direct Email Hiring</div><div className="font-mono text-[10px] tabular text-muted">send-your-resume posts · {summary("email_hiring")}{lastAt("email_hiring") ? ` · ${date(lastAt("email_hiring"))}` : ""}</div></div>
               <Button size="sm" onClick={() => void runPack("email_hiring")}><Mail className="size-3.5" /> Scan</Button>
             </div>
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline px-3 py-2">
+              <div className="min-w-0 flex-1"><div className="text-[12px] font-medium">GullyHire India</div><div className="font-mono text-[10px] tabular text-muted">robots-respecting city &amp; fresher listings</div></div>
+              <Button size="sm" onClick={() => void api.post("/api/gullyhire", {}).then(() => { notify("GullyHire scan started", "ok"); return refresh(); }).catch((e) => notify(errorText(e), "warn"))}><Radar className="size-3.5" /> Scan GullyHire</Button>
+            </div>
           </div>
         </Card>
 
