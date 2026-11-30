@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { WRITER_HARNESS } from "../src/config.js";
-import { parseJsonLoose, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
+import { parseCodexJsonl, parseJsonLoose, providerCommand, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
 import { loadPolicy } from "../src/run/policy.js";
 import { outreachSearch } from "../src/outreach/search.js";
 import { runOutreach } from "../src/outreach/autoSend.js";
@@ -11,7 +11,7 @@ const Schema = z.object({ answer: z.string() });
 const policy = loadPolicy();
 const base = policy ? { ...policy } : undefined;
 
-function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; calls?: string[]; cooldowns?: Map<string, number> } = {}): WriterDeps & { calls: string[] } {
+function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; authFor?: string; calls?: string[]; cooldowns?: Map<string, number> } = {}): WriterDeps & { calls: string[] } {
   const calls = over.calls ?? [];
   return {
     now: () => new Date("2026-11-30T10:00:00Z"),
@@ -22,6 +22,8 @@ function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; call
       calls.push(`${cmd}|${args.join(" ")}|cwd=${opts.cwd}`);
       if (over.failFor && cmd === over.failFor) throw new Error("429 quota exceeded");
       if (over.badFirst && calls.length === 1) return "here is my answer, not json";
+      if (over.authFor && cmd === over.authFor) return "not logged in; run codex login";
+      if (cmd === "codex") return JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '```json\n{"answer":"hello world"}\n```' } });
       return over.reply ?? '```json\n{"answer":"hello world"}\n```';
     },
   };
@@ -31,6 +33,36 @@ describe("writer harness", () => {
   it("parses fenced JSON strictly", () => {
     expect(parseJsonLoose('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(() => parseJsonLoose("no json here")).toThrow();
+  });
+
+  it("extracts the final Codex agent message from JSONL events", () => {
+    const events = [
+      JSON.stringify({ type: "thread.started" }),
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "first" } }),
+      JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '```json\n{"answer":"final"}\n```' } }),
+    ].join("\n");
+    expect(parseCodexJsonl(events)).toContain('"answer":"final"');
+  });
+
+  it("uses only the verified read-only codex exec argv", () => {
+    const command = providerCommand("codex", "fast-model", "fill blanks");
+    expect(command?.cmd).toBe("codex");
+    expect(command?.args).toEqual([
+      "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
+      "--skip-git-repo-check", "--ephemeral", "--json", "-m", "fast-model", "fill blanks",
+    ]);
+    for (const banned of ["--dangerously-bypass-approvals-and-sandbox", "--sandbox workspace-write", "--add-dir", "--approve-for-me"]) {
+      expect(command?.args.join(" ")).not.toContain(banned);
+    }
+  });
+
+  it("fails over cleanly when Codex reports it is unauthenticated", async () => {
+    const cooldowns = new Map<string, number>();
+    const d = deps({ authFor: "codex", cooldowns });
+    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
+    expect(out.ok).toBe(true);
+    if (out.ok) expect(out.provider).toBe("freebuff");
+    expect(cooldowns.has("codex")).toBe(true);
   });
 
   it("uses the configured chain order and stops at the first success", async () => {

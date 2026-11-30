@@ -16,6 +16,7 @@ const run = promisify(execFile);
 export type WriterProviderId = (typeof WRITER_PROVIDER_IDS)[number];
 
 export const QUOTA_PATTERN = /(429|quota|rate.?limit|usage limit|limit exceeded|credits)/i;
+export const AUTH_PATTERN = /(not logged in|not signed in|auth(?:entication)? error|unauthori[sz]ed|sign in to continue|login required|invalid api key)/i;
 const FAIL_PATTERN = /(not found|ENOENT|timed? ?out|aborted|exit code|non-zero|invalid json|quota|rate.?limit|usage limit|limit exceeded|credits)/i;
 
 export type WriterCall = {
@@ -38,6 +39,21 @@ export type WriterDeps = {
   cooldowns?: Map<string, number>;
 };
 
+/** Codex `--json` emits JSONL events; the final agent message carries the answer. */
+export function parseCodexJsonl(stdout: string): string {
+  let last = "";
+  for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
+    try {
+      const event = JSON.parse(line) as { item?: { text?: unknown; type?: string }; text?: unknown; type?: string };
+      const text = (typeof event.item?.text === "string" ? event.item.text : typeof event.text === "string" ? event.text : "");
+      if (text.trim()) last = text;
+    } catch {
+      /* a non-JSON line is an event we do not need */
+    }
+  }
+  return last || stdout;
+}
+
 /** Strips markdown fences and returns the first JSON object or array in stdout. */
 export function parseJsonLoose(stdout: string): unknown {
   const cleaned = stdout.replace(/```(?:json)?/gi, "").trim();
@@ -54,8 +70,17 @@ export function parseJsonLoose(stdout: string): unknown {
 export function providerCommand(id: WriterProviderId, model: string, prompt: string): { cmd: string; args: string[]; stdin?: string } | null {
   switch (id) {
     case "codex":
-      // Binary was absent during flag verification; conservative best-effort, never used when not on PATH.
-      return { cmd: "codex", args: ["exec", "--json"], stdin: prompt };
+      // Verified with `codex exec --help` (v0.172.0): read-only sandbox, explicit cwd, no repo needed,
+      // no persisted sessions, JSONL events on stdout. --add-dir and bypass flags are never used.
+      return {
+        cmd: "codex",
+        args: [
+          "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
+          "--skip-git-repo-check", "--ephemeral", "--json",
+          ...(model ? ["-m", model] : []),
+          prompt,
+        ],
+      };
     case "freebuff":
       // Verified: --cwd <dir>. No --trust-agents (would load repo .agents/mcp.json).
       return { cmd: "freebuff", args: ["--cwd", WRITER_HARNESS.sandbox], stdin: prompt };
@@ -151,13 +176,16 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
     }
     try {
       mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-      const raw = await exec(command.cmd, command.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
+      const stdout = await exec(command.cmd, command.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
+      if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
+      const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
       const value = call.schema.parse(parseJsonLoose(raw));
       return { ok: true, provider: id, value, raw };
     } catch (err) {
       last = String(err instanceof Error ? err.message : err);
       cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
-      if (QUOTA_PATTERN.test(last)) last = `${id} quota/rate limit: ${last.slice(0, 120)}`;
+      if (AUTH_PATTERN.test(last)) last = `${id} authentication error: ${last.slice(0, 120)}`;
+      else if (QUOTA_PATTERN.test(last)) last = `${id} quota/rate limit: ${last.slice(0, 120)}`;
       continue;
     }
   }
