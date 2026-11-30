@@ -532,6 +532,8 @@ async function settle(jev: JevClient, r: FillReport, o: RunOptions): Promise<boo
   // What this form taught about its site: how many pages it has, and whether it ended ready. A rehearsal teaches the same.
   if (r.state === "filled" && !o.fillOnly) learn(r.url, { pages: r.page, form: { ready: outcome.action === "send" } });
   if (o.dry) {
+    // A form the local model cannot hold is handed to the person even in a rehearsal.
+    if (/fill by hand/i.test(outcome.reason ?? "")) record(r.jobId, "needs_review", outcome.reason);
     await closeJobTab(r.jobId);
     return false;
   }

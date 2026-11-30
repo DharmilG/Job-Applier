@@ -44,6 +44,14 @@ export const MAX_CHOICE_PROMPT_TOKENS = 750;
 export const PER_QUESTION_TOKEN_CEILING = 850;
 export const conservativeTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3);
 
+/** A local-server batch/context overflow on one form: the person must finish that form by hand. */
+export const MANUAL_FILL_REASON = "Form exceeded local model batch limit — fill by hand";
+export class ManualFillError extends Error {
+  constructor() { super(MANUAL_FILL_REASON); this.name = "ManualFillError"; }
+}
+export const isLocalBatchOverflow = (message: string): boolean =>
+  /invalid_request_error|current batch size|exceed_context_size_error|max_tokens_exceeded|context length|too large|exceeds the available context size/i.test(message);
+
 /** Truncates oversized state strings (page context, field hints) so no local prompt block exceeds the ubatch. */
 export function capStateForLocal(value: unknown, depth = 0): unknown {
   if (depth > 8) return "";
@@ -538,8 +546,12 @@ async function mapFormFresh(jev: JevClient, profile: Profile, job: Job, dump: Fi
     try {
       return await jev.decide(state as Parameters<typeof jev.decide>[0], questions, `map-form:${job.id}:${job.company}`);
     } catch (err) {
-      if (chunk.length < 2 || !/max_tokens_exceeded|context length|too large|exceeds the available context size/i.test(err instanceof Error ? err.message : "")) throw err;
-      return split();
+      const message = err instanceof Error ? err.message : String(err);
+      if (isLocalBatchOverflow(message)) {
+        if (chunk.length > 1) return split();
+        throw new ManualFillError();
+      }
+      throw err;
     }
   };
   const perCall = jevFieldsPerCall();

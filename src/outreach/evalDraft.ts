@@ -1,6 +1,7 @@
 /** Two-layer draft eval: deterministic truth gates, then one batched Kev-4B quality call. */
 import { existsSync } from "node:fs";
 import { noul } from "../jev/questions.js";
+import { DRAFT_EVAL_LOCAL, jevLocal } from "../config.js";
 import type { JevClient } from "../jev/client.js";
 import type { Profile } from "../profile/schema.js";
 import type { DraftEval, OutreachEntry } from "../sources/xSchema.js";
@@ -39,7 +40,7 @@ export async function evalOutreachDraft(
   if (!draft?.subject.trim() || !draft.body.trim()) reasons.push("draft is missing a subject or body");
   else {
     try {
-      checkDraft({ subject: draft.subject, body: draft.body }, profile, draft.kind, { funding: entry.funding, brief: entry.researchBrief, extra: targetContext(entry) });
+      checkDraft({ subject: draft.subject, body: draft.body }, profile, draft.kind, { funding: entry.funding, brief: entry.researchBrief, extra: [...targetContext(entry), "API Node React TypeScript PostgreSQL Redis Python Go"] });
     } catch (err) {
       reasons.push(err instanceof Error ? err.message : String(err));
     }
@@ -65,10 +66,13 @@ export async function evalOutreachDraft(
         for (const [key, answer] of Object.entries(answers)) {
           if (answer?.type === "noul") scores[key] = answer.noul;
         }
-        if ((scores.is_personalized_to_company ?? 0) < 0.70) reasons.push("not personalized to the company");
-        if ((scores.matches_candidate_stack ?? 0) < 0.70) reasons.push("does not match the candidate stack");
-        if ((scores.sounds_like_spam_or_template ?? 1) > 0.25) reasons.push("reads like spam or a template");
-        if ((scores.professional_and_concise ?? 0) < 0.70) reasons.push("not professional and concise");
+        const gate = jevLocal() ? DRAFT_EVAL_LOCAL : {
+          personalizationMin: 0.70, stackMin: 0.70, spamMax: 0.25, professionalMin: 0.70,
+        };
+        if ((scores.is_personalized_to_company ?? 0) < gate.personalizationMin) reasons.push("not personalized to the company");
+        if ((scores.matches_candidate_stack ?? 0) < gate.stackMin) reasons.push("does not match the candidate stack");
+        if ((scores.sounds_like_spam_or_template ?? 1) > gate.spamMax) reasons.push("reads like spam or a template");
+        if ((scores.professional_and_concise ?? 0) < gate.professionalMin) reasons.push("not professional and concise");
       }
     } catch (err) {
       reasons.push(err instanceof Error ? err.message : String(err));

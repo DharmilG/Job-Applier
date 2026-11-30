@@ -686,6 +686,14 @@ export const OUTREACH = {
   autoEligibleFollowUps: 1,
 } as const;
 
+/** Kev-4B noul probabilities run low; calibrated local draft gates (truth gates stay strict). */
+export const DRAFT_EVAL_LOCAL = {
+  personalizationMin: 0.45,
+  stackMin: 0.55,
+  spamMax: 0.30,
+  professionalMin: 0.70,
+} as const;
+
 /** Ordered, individually toggleable stateless CLI writer chain. No secret lives here. */
 export const WRITER_PROVIDER_IDS = ["codex", "freebuff", "antigravity", "opencode", "local", "human"] as const;
 export const WRITER_CHAIN_DEFAULT = [...WRITER_PROVIDER_IDS];

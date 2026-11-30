@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { WRITER_HARNESS } from "../src/config.js";
-import { isSpawnable, launchCommand, parseCodexJsonl, parseJsonLoose, providerCommand, providerTimeout, selectExecutable, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
+import { isSpawnable, launchCommand, parseCodexJsonl, parseJsonLoose, providerCommand, providerTimeout, QUOTA_PATTERN, selectExecutable, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
 import { loadPolicy } from "../src/run/policy.js";
 import { outreachSearch } from "../src/outreach/search.js";
 import { runOutreach } from "../src/outreach/autoSend.js";
@@ -81,6 +81,14 @@ describe("writer harness", () => {
       JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '```json\n{"answer":"final"}\n```' } }),
     ].join("\n");
     expect(parseCodexJsonl(events)).toContain('"answer":"final"');
+  });
+
+  it("builds the opencode run argv exactly and classifies its quota error", () => {
+    const command = providerCommand("opencode", "explabs/deepseek-v4-flash", "fill blanks");
+    expect(command?.cmd).toBe("opencode");
+    expect(command?.args.slice(0, 4)).toEqual(["run", "--format", "json", "--model"]);
+    expect(command?.args[4]).toBe("explabs/deepseek-v4-flash");
+    expect(QUOTA_PATTERN.test("provider.quota: verify with a payment method")).toBe(true);
   });
 
   it("uses only the verified read-only codex exec argv", () => {

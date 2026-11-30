@@ -144,8 +144,14 @@ const defaultWhich = async (cmd: string): Promise<string | null> => {
 export const providerTimeout = (id: WriterProviderId): number => id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs;
 
 const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
-  const { stdout } = await run(cmd, args, { cwd: opts.cwd, timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
-  return stdout;
+  try {
+    const { stdout } = await run(cmd, args, { cwd: opts.cwd, timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
+    return stdout;
+  } catch (err) {
+    const e = err as { stderr?: string; stdout?: string; message?: string };
+    const detail = String(e.stderr ?? e.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 3);
+    throw new Error(detail ? `${e.message ?? "CLI failed"} :: ${detail.slice(0, 160)}` : e.message ?? "CLI failed");
+  }
 };
 
 const gate = (p: Policy | undefined, id: WriterProviderId): boolean =>

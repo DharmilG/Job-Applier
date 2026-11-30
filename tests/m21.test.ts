@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProfileSchema } from "../src/profile/schema.js";
-import { MAX_CHOICE_PROMPT_TOKENS, PER_QUESTION_TOKEN_CEILING, capStateForLocal, conservativeTokens, estimateTokens, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
+import { MAX_CHOICE_PROMPT_TOKENS, MANUAL_FILL_REASON, ManualFillError, PER_QUESTION_TOKEN_CEILING, capStateForLocal, conservativeTokens, estimateTokens, isLocalBatchOverflow, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
+import { outcomeOf } from "../src/run/outcome.js";
 import type { DumpedField } from "../src/forms/fields.js";
 import { calibratedUnit, scoreFromAnswers } from "../src/jobs/rate.js";
 import type { Answer } from "../src/jev/types.js";
@@ -84,6 +85,17 @@ describe("huge dropdown shortlist", () => {
     const picked = shortlistOptionIndices(options, ProfileSchema.parse({ ...profile, address: { ...profile.address, region: "Gujarat" } }));
     expect(picked).toContain(60);
     expect(picked.length).toBeLessThanOrEqual(20);
+  });
+});
+
+describe("oversized form routing", () => {
+  it("classifies local batch overflow and routes it to needs_review for a human", () => {
+    expect(isLocalBatchOverflow('invalid_request_error: current batch size: 1024')).toBe(true);
+    expect(isLocalBatchOverflow('exceed_context_size_error')).toBe(true);
+    expect(isLocalBatchOverflow('a benign error')).toBe(false);
+    expect(new ManualFillError().message).toBe(MANUAL_FILL_REASON);
+    const report = { state: "blocked", reason: MANUAL_FILL_REASON, jobId: "j", url: "https://x", excerpt: "", errors: [], failed: [], missingRequired: [], ready: false, sent: false, page: 1, earlier: [], hasNext: false, resolution: null, seconds: 0, jevCostUsd: 0 } as never;
+    expect(outcomeOf(report, 3)).toMatchObject({ action: "needs_review", reason: MANUAL_FILL_REASON });
   });
 });
 

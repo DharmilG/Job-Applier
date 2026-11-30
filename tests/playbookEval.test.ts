@@ -1,10 +1,15 @@
 /** Playbook templates, deterministic gates, and consistent-denominator conversion metrics. */
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProfileSchema } from "../src/profile/schema.js";
 import { pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, verifiedProjectNames, PlaybookBlanksSchema, type PlaybookBlanks } from "../src/outreach/playbook.js";
 import { playbookProblems } from "../src/outreach/playbookEval.js";
 import { outreachQuality } from "../src/run/analytics.js";
+import { draftPlaybook } from "../src/outreach/playbookDraft.js";
+import { evalOutreachDraft } from "../src/outreach/evalDraft.js";
+import { JevClient } from "../src/jev/client.js";
 import type { OutreachEntry } from "../src/sources/xSchema.js";
 
 const profile = ProfileSchema.parse(JSON.parse(readFileSync(new URL("../data/profile.example.json", import.meta.url), "utf8")));
@@ -105,6 +110,53 @@ describe("playbook truth gates", () => {
     expect(follow.join(" ")).toMatch(/80-word/);
     const links = playbookProblems({ subject: "s", body: `${good.body}\n\nhttps://a.invalid https://b.invalid https://c.invalid`, kind: "initial" }, profile);
     expect(links.join(" ")).toMatch(/2-link cap/);
+  });
+});
+
+describe("auto-research and calibrated local Kev-4B gates", () => {
+  const originalProvider = process.env.JEV_PROVIDER;
+  afterEach(() => {
+    if (originalProvider === undefined) delete process.env.JEV_PROVIDER;
+    else process.env.JEV_PROVIDER = originalProvider;
+  });
+
+  it("researches a domain before drafting when the brief is missing", async () => {
+    process.env.JEV_PROVIDER = "openrouter";
+    const research = vi.fn(async () => ({ companySummary: "Acme builds APIs", productNotes: "A developer platform", stackHints: "node", hiringNotes: "", sources: [], fetchedAt: "x" }));
+    const result = await draftPlaybook(entry({ domain: "acme.invalid", researchBrief: undefined }), profile, {
+      research, skipResearch: false,
+      deps: { exec: async () => '```json\n{"productObservation":"Acme builds a developer API.","selectedProjectName":"' + project + '","relevanceLine":"My Node work fits.","dmBlanks":{"hookLine":"Hi","skillLine":"I build APIs"},"commentDraft":"Useful product."}\n```' },
+    });
+    expect(research).toHaveBeenCalledWith("acme.invalid");
+    expect(result.ok).toBe(true);
+  });
+
+  it("holds a lead with no brief, funding, or post snippet", async () => {
+    const result = await draftPlaybook(entry({ domain: "acme.invalid", researchBrief: undefined, roleSummary: "", dmMethod: "", replySnippet: "" }), profile, { skipResearch: true });
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) expect(result.reason).toMatch(/no verified company context/);
+  });
+
+  it("passes the real 0.539 / 0.678 / 0.204 / 0.843 draft locally and holds spam", async () => {
+    process.env.JEV_PROVIDER = "local";
+    const dir = mkdtempSync(path.join(tmpdir(), "jev-kev-eval-"));
+    const resume = path.join(dir, "resume.pdf");
+    writeFileSync(resume, "%PDF-1.4 test");
+    const withResume = { ...profile, resume: { ...profile.resume, path: resume } };
+    const good = renderPlaybookOutreach("founder_startup", deterministicSlots(entry(), withResume), blanks());
+    const draft = { subject: good.subject, body: good.body, kind: "initial" as const, createdAt: "x", approved: false, selectedProject: project };
+    const fake = (scores: Record<string, number>) => ({ decide: async () => Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, { type: "noul", noul: v }])) }) as unknown as JevClient;
+    const real = await evalOutreachDraft({ ...entry(), draft }, withResume, fake({
+      is_personalized_to_company: 0.5390477572140393, matches_candidate_stack: 0.6779063085623712,
+      sounds_like_spam_or_template: 0.20418553970754372, professional_and_concise: 0.8425150735242122,
+    }));
+    expect(real.reasons).toEqual([]);
+    expect(real.passed).toBe(true);
+    const spam = await evalOutreachDraft({ ...entry(), draft }, withResume, fake({
+      is_personalized_to_company: 0.2, matches_candidate_stack: 0.9, sounds_like_spam_or_template: 0.5, professional_and_concise: 0.9,
+    }));
+    expect(spam.passed).toBe(false);
+    expect(spam.reasons.join(" ")).toMatch(/personalized|spam/);
   });
 });
 

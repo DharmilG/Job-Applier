@@ -4,6 +4,8 @@ import type { EmailDraft, OutreachEntry, PublicContact } from "../sources/xSchem
 import type { Policy } from "../run/policy.js";
 import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutcome } from "../writer/harness.js";
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
+import { researchCompany } from "./research.js";
+import { mutateOutreach } from "../sources/xDiscover.js";
 
 const PRIORITY: Record<string, number> = { founder: 0, hiring: 1, hr: 2, engineering: 3, general: 4 };
 const pickContact = (entry: OutreachEntry): PublicContact | undefined =>
@@ -21,16 +23,41 @@ export type PlaybookDraftResult =
   | { ok: false; reason: string; template: PlaybookTemplate; outcome?: WriterOutcome; providerErrors?: ProviderError[] };
 
 /** Builds a draft from a single batched harness call, failing closed to a held lead. */
-export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts: { policy?: Policy | undefined; deps?: WriterDeps | undefined; now?: (() => Date) | undefined } = {}): Promise<PlaybookDraftResult> {
-  const contact = pickContact(entry);
-  const template = pickOutreachTemplate(entry, contact);
-  const slots = deterministicSlots(entry, profile, contact);
+export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts: {
+  policy?: Policy | undefined; deps?: WriterDeps | undefined; now?: (() => Date) | undefined;
+  research?: ((domain: string) => Promise<unknown>) | undefined; outreachFile?: string | undefined; skipResearch?: boolean | undefined;
+} = {}): Promise<PlaybookDraftResult> {
+  let target = entry;
+  // A missing brief is worth one best-effort public scrape before spending a writer call.
+  if (!target.researchBrief && target.domain && !opts.skipResearch) {
+    try {
+      const brief = opts.research ? await opts.research(target.domain) : await researchCompany(target.domain);
+      if (brief) {
+        mutateOutreach((list) => {
+          const found = list.entries.find((e) => e.id === target.id);
+          if (found && !found.researchBrief) { found.researchBrief = brief as never; found.updatedAt = (opts.now ?? (() => new Date()))().toISOString(); }
+          return list.entries;
+        }, opts.outreachFile);
+        target = { ...target, researchBrief: brief as never };
+      }
+    } catch {
+      /* best effort: the writer still gets any funding or post snippet below */
+    }
+  }
+  const contact = pickContact(target);
+  const template = pickOutreachTemplate(target, contact);
+  const slots = deterministicSlots(target, profile, contact);
   const verified = verifiedProjectNames(profile);
+  const postSnippet = [target.roleSummary, target.dmMethod, target.replySnippet].filter(Boolean).join(" | ").slice(0, 400);
+  if (!target.researchBrief && !target.funding && !postSnippet) {
+    return { ok: false, reason: "no verified company context: add a research brief, funding note, or post snippet", template };
+  }
   const state = {
     company: slots.name,
     role: slots.role,
-    productFacts: entry.researchBrief ? { summary: entry.researchBrief.companySummary, product: entry.researchBrief.productNotes, stack: entry.researchBrief.stackHints } : null,
-    funding: entry.funding ? { stage: entry.funding.stage, amount: entry.funding.amount } : null,
+    productFacts: target.researchBrief ? { summary: target.researchBrief.companySummary, product: target.researchBrief.productNotes, stack: target.researchBrief.stackHints } : null,
+    funding: target.funding ? { stage: target.funding.stage, amount: target.funding.amount } : null,
+    verifiedSnippet: postSnippet,
     verifiedSkills: slots.verifiedSkills,
     verifiedProjects: verified,
     allowedTemplates: [template],
