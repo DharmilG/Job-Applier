@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT } from "../config.js";
+import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, childEnv } from "../config.js";
 import type { Policy } from "../run/policy.js";
 import { runWriter } from "../answers/resolve.js";
 
@@ -145,7 +145,8 @@ export const providerTimeout = (id: WriterProviderId): number => id === "antigra
 
 const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
   try {
-    const { stdout } = await run(cmd, args, { cwd: opts.cwd, timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
+    // childEnv keeps secrets out but preserves Windows/Unix home paths a CLI needs for its login cache.
+    const { stdout } = await run(cmd, args, { cwd: opts.cwd, env: childEnv(), timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
     return stdout;
   } catch (err) {
     const e = err as { stderr?: string; stdout?: string; message?: string };

@@ -93,6 +93,7 @@ export const PATHS = {
   /** Detached decision-server stdout/stderr, truncated on every fresh launch. */
   decisionServerLog: path.join(ROOT, "data", "runs", "decision-server.log"),
   outreachPlaybookExample: path.join(ROOT, "data", "outreach-playbook.example.md"),
+  draftEvalRuns: path.join(ROOT, "data", "runs", "draft-eval.jsonl"),
   outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),

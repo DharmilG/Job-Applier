@@ -6,6 +6,7 @@ import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutc
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
 import { researchCompany } from "./research.js";
 import { mutateOutreach } from "../sources/xDiscover.js";
+import { scrubPlaybook } from "./playbookEval.js";
 
 const PRIORITY: Record<string, number> = { founder: 0, hiring: 1, hr: 2, engineering: 3, general: 4 };
 const pickContact = (entry: OutreachEntry): PublicContact | undefined =>
@@ -93,7 +94,10 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome, providerErrors: outcome.providerErrors };
 
   let blanks = outcome.value as PlaybookBlanks;
-  if (!blanks.productObservation.trim()) {
+  if (!blanks.productObservation.trim() && (template === "role_hiring" || template === "referral" || template === "followup")) {
+    // These templates never render productObservation; a short factual stand-in is harmless.
+    blanks = { ...blanks, productObservation: "the engineering work described in the posting" };
+  } else if (!blanks.productObservation.trim()) {
     const retry = await writeWithFallback({
       prompt: `${prompt}\nCORRECTION: productObservation was empty. Return it as a short 5-14 word phrase from companyFacts only, never empty.`,
       system: SYSTEM, schema: PlaybookBlanksSchema, policy: opts.policy, meta: { purpose: "log", jobId: entry.id },
@@ -107,7 +111,7 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   const rendered = renderPlaybookOutreach(template, slots, canonical);
   const draft: EmailDraft = {
     subject: rendered.subject,
-    body: rendered.body,
+    body: scrubPlaybook(rendered.body),
     kind: template === "followup" ? "followup" : "initial",
     createdAt: (opts.now ?? (() => new Date()))().toISOString(),
     approved: false,

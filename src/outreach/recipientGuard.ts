@@ -34,6 +34,19 @@ export const countBadInboxRejection = (): void => { badInboxRejections++; };
 export const getBadInboxRejections = (): number => badInboxRejections;
 export const resetBadInboxRejections = (): void => { badInboxRejections = 0; };
 
+const ROLE_INBOXES = new Set(["careers", "jobs", "hiring", "talent", "recruiting", "recruitment", "hr", "people", "internships", "founders", "team"]);
+export const isRoleInbox = (email: string): boolean => ROLE_INBOXES.has((email ?? "").trim().toLowerCase().split("@")[0] ?? "");
+export const isPersonalInbox = (email: string): boolean => !!email && !isRoleInbox(email);
+
+/** A display name is usable as a greeting only when it is a real given name. */
+export function verifiedFirstName(name: string | undefined, company: string): string | null {
+  const first = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  if (!/^[A-Z][a-z]{1,18}$/.test(first)) return null;
+  if (ROLE_WORDS.has(first.toLowerCase()) || first.toLowerCase().includes(company.toLowerCase().split(".")[0] ?? "##")) return null;
+  return first;
+}
+const ROLE_WORDS = new Set(["jobs", "team", "admin", "jira", "careers", "hiring", "founder", "support", "hello", "info", "contact", "career", "talent"]);
+
 export const isHardBlocked = (email: string, companyDomain?: string): boolean => {
   const blocked = classifyRecipientEmail(email, companyDomain) === "blocked";
   if (blocked) countBadInboxRejection();

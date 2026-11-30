@@ -1,5 +1,5 @@
 /** Three delivery tiers for founder outreach. Nothing is sent without the person's action. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { OUTREACH } from "../config.js";
 import { localDay } from "../run/daily.js";
 import { loadPolicy } from "../run/policy.js";
@@ -8,9 +8,10 @@ import { loadOutreach, mutateOutreach, saveOutreachCsv } from "../sources/xDisco
 import { buildMime, messageIdFor } from "./mime.js";
 import { gmailComposeClient, type ComposeClient } from "../mail/gmail.js";
 import { defaultStore, type SecretStore } from "../accounts/secrets.js";
+import { hasPlaceholderUrl } from "./playbookEval.js";
 
 export type DeliveryTier = "tier1_manual" | "tier2_draft" | "tier3_send";
-export type DeliveryInput = { id: string; tier: DeliveryTier; to: string; subject: string; body: string; markSent?: boolean | undefined; inReplyTo?: string | undefined; references?: string | undefined; rfcMessageId?: string | undefined };
+export type DeliveryInput = { id: string; tier: DeliveryTier; to: string; subject: string; body: string; markSent?: boolean | undefined; inReplyTo?: string | undefined; references?: string | undefined; rfcMessageId?: string | undefined; force?: boolean | undefined };
 export type DeliveryResult = { tier: DeliveryTier; composeUrl?: string; messageId?: string; threadId?: string; attachments: string[] };
 
 type DeliveryDeps = { store?: SecretStore; compose?: ComposeClient | null; now?: () => Date };
@@ -43,10 +44,16 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   if (!lead) throw new Error(`No outreach lead ${input.id}`);
   const recipient = input.to || lead.email || lead.contacts.find((c) => c.roleKind !== "general")?.email || "";
   if (!recipient) throw new Error("no public email for this lead; add one first");
+  if (hasPlaceholderUrl(`${input.subject} ${input.body}`)) throw new Error("draft contains a placeholder or invalid URL; nothing was created");
   const rfcMessageId = input.rfcMessageId ?? messageIdFor(`${input.id}|${recipient}|${lead.followUps.length}|${input.tier}`);
   const attach = attachmentPath(lead.resumeVariant);
-  const attachments = existsSync(attach.path) ? [attach.filename] : [];
-  const data = attachments.length ? readFileSync(attach.path) : undefined;
+  if (!existsSync(attach.path) || statSync(attach.path).size === 0) throw new Error("resume.pdf is missing or empty; nothing was created");
+  const data = readFileSync(attach.path);
+  const attachments = [attach.filename];
+  const isFollowUp = input.inReplyTo || lead.followUps.some((f) => f.deliveryTier === "tier3_send");
+  if (!input.force && input.tier !== "tier1_manual" && lead.sendStatus === "drafted" && lead.draftId && !isFollowUp && !input.inReplyTo) {
+    throw new Error("a draft already exists for this lead; pass --force to replace it");
+  }
 
   if (input.tier === "tier1_manual") {
     if (input.markSent) {
@@ -82,7 +89,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   });
   const at = now().toISOString();
   if (input.tier === "tier2_draft") {
-    const draft = await client.createDraft(mime.rawBase64Url, lead.threadId);
+    const draft = await client.createDraft(mime.rawBase64Url, isFollowUp ? lead.threadId : undefined);
     record(input.id, (e) => {
       e.draftId = draft.id;
       e.threadId = draft.messageId || e.threadId;
@@ -92,7 +99,7 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
     }, files);
     return { tier: input.tier, messageId: draft.messageId, threadId: draft.messageId, attachments };
   }
-  const sent = await client.sendMessage(mime.rawBase64Url, lead.threadId);
+  const sent = await client.sendMessage(mime.rawBase64Url, isFollowUp ? lead.threadId : undefined);
   record(input.id, (e) => {
     e.status = "emailed";
     e.sendStatus = "sent";

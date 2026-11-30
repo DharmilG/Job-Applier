@@ -1,0 +1,105 @@
+/** Seven-check draft & recipient quality eval. Local-only; no sends, no secrets. */
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { PATHS } from "../config.js";
+import { withStore } from "../util/store.js";
+import type { Profile } from "../profile/schema.js";
+import type { OutreachEntry } from "../sources/xSchema.js";
+import { hasPlaceholderUrl, playbookProblems } from "../outreach/playbookEval.js";
+import { classifyRecipientEmail, isRoleInbox, verifiedFirstName } from "../outreach/recipientGuard.js";
+import { cleanCompanyName, greetingFor } from "../outreach/playbook.js";
+
+export const CHECKS = [
+  "recipient_suitability", "salutation_coherence", "template_coherence", "url_claim_integrity",
+  "readability_prose", "mime_attachment", "kev4b_scores",
+] as const;
+export type CheckName = (typeof CHECKS)[number];
+
+export const DraftEvalDetail = z.object({
+  id: z.string(), checks: z.record(z.enum(CHECKS), z.boolean()), failures: z.array(z.string()),
+});
+export const DraftEvalSummary = z.object({
+  at: z.string(), evaluated: z.number().int(), ready: z.number().int(),
+  passRate: z.record(z.enum(CHECKS), z.number()), overallReadyRate: z.number(), details: z.array(DraftEvalDetail),
+});
+export type DraftEvalSummary = z.infer<typeof DraftEvalSummary>;
+
+/** Evaluates only leads that carry a draft. */
+export function runDraftEval(entries: OutreachEntry[], profile: Profile, now = new Date()): DraftEvalSummary {
+  const details: DraftEvalSummary["details"] = [];
+  for (const entry of entries) {
+    const draft = entry.draft;
+    if (!draft) continue;
+    const failures: string[] = [];
+    const checks = Object.fromEntries(CHECKS.map((c) => [c, false])) as Record<CheckName, boolean>;
+    const recipient = entry.email ?? entry.contacts.map((c) => c.email).find(Boolean) ?? "";
+    const company = cleanCompanyName(entry.company ?? entry.domain ?? "");
+    const text = draft.body;
+    const firstLine = text.split(/\r?\n/)[0]?.trim() ?? "";
+
+    checks.recipient_suitability = !!recipient && classifyRecipientEmail(recipient, entry.domain) !== "blocked";
+    if (!checks.recipient_suitability) failures.push("blocked recipient inbox");
+
+    const expected = greetingFor(draft.writerUsed ? "" : "", company, recipient);
+    // A verified human name is only available when the lead actually stores one.
+    const human = verifiedFirstName(entry.contacts.map((c) => c.name).find(Boolean) ?? "", company);
+    const wanted = isRoleInbox(recipient) ? `Hi ${company} team,` : human ? `Hi ${human},` : "Hi there,";
+    checks.salutation_coherence = firstLine === wanted || (!!expected && firstLine === expected);
+    if (!checks.salutation_coherence) failures.push(`salutation mismatch (wanted ${wanted})`);
+
+    const referral = /Quick question about|comfortable referring me/i.test(`${draft.subject} ${text}`);
+    checks.template_coherence = !(referral && isRoleInbox(recipient));
+    if (!checks.template_coherence) failures.push("referral template on role inbox");
+
+    const problems = playbookProblems({ ...draft }, profile, entry);
+    checks.url_claim_integrity = !hasPlaceholderUrl(`${draft.subject} ${text}`) && !problems.some((p) => /claim|machine|banned|project/i.test(p));
+    if (!checks.url_claim_integrity) failures.push(...problems.slice(0, 3));
+
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    const paras = text.split(/\n\s*\n/).filter((p) => p.trim()).length;
+    const links = text.match(/https?:\/\//g) ?? [];
+    checks.readability_prose = words >= (draft.kind === "followup" ? 0 : 80) && words <= (draft.kind === "followup" ? 80 : 150)
+      && paras <= 4 && links.length <= 2 && draft.subject.length <= 68
+      && !problems.some((p) => /parenthetical|repeated|definition|minimum|cap|subject/i.test(p));
+    if (!checks.readability_prose) failures.push(`prose: ${words} words, ${paras} paragraphs, ${links.length} links`);
+
+    checks.mime_attachment = !!entry.draftId && entry.followUps.length === 0 && !entry.threadId?.startsWith("thread-");
+    if (!checks.mime_attachment) failures.push("no verified Gmail draft / stale threadId");
+
+    const scores = entry.draftEval?.scores ?? {};
+    checks.kev4b_scores = (scores.is_personalized_to_company ?? 0) >= 0.45 && (scores.matches_candidate_stack ?? 0) >= 0.55
+      && (scores.sounds_like_spam_or_template ?? 1) <= 0.30 && (scores.professional_and_concise ?? 0) >= 0.70;
+    if (!checks.kev4b_scores) failures.push("Kev-4B gate failed");
+
+    details.push({ id: entry.id, checks, failures });
+  }
+  const evaluated = details.length;
+  const passRate = Object.fromEntries(CHECKS.map((c) => [c, evaluated ? details.filter((d) => d.checks[c]).length / evaluated : 0])) as Record<CheckName, number>;
+  const ready = details.filter((d) => CHECKS.every((c) => d.checks[c])).length;
+  return { at: now.toISOString(), evaluated, ready, passRate, overallReadyRate: evaluated ? ready / evaluated : 0, details };
+}
+
+export function loadDraftEvalRuns(file = PATHS.draftEvalRuns): DraftEvalSummary[] {
+  if (!existsSync(file)) return [];
+  try {
+    return readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean)
+      .map((line) => DraftEvalSummary.safeParse(JSON.parse(line)))
+      .filter((r): r is { success: true; data: DraftEvalSummary } => r.success).map((r) => r.data);
+  } catch { return []; }
+}
+
+export function saveDraftEvalRun(summary: DraftEvalSummary, file = PATHS.draftEvalRuns): void {
+  withStore(() => {
+    mkdirSync(PATHS.runs, { recursive: true });
+    appendFileSync(file, `${JSON.stringify(summary)}\n`);
+  });
+}
+
+export function formatDraftEval(s: DraftEvalSummary): string {
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  return [
+    `Draft eval: ${s.evaluated} drafted · ${s.ready} ready (${pct(s.overallReadyRate)})`,
+    ...CHECKS.map((c) => `  ${c}: ${pct(s.passRate[c])}`),
+    ...s.details.filter((d) => d.failures.length).slice(0, 5).map((d) => `  ${d.id}: ${d.failures.slice(0, 3).join("; ")}`),
+  ].join("\n");
+}

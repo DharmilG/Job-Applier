@@ -2,6 +2,7 @@
 import { z } from "zod";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry, PublicContact } from "../sources/xSchema.js";
+import { isRoleInbox, verifiedFirstName } from "./recipientGuard.js";
 
 export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral", "freelance_client", "dm", "followup"] as const;
 export type PlaybookTemplate = (typeof PLAYBOOK_TEMPLATES)[number];
@@ -19,6 +20,7 @@ export type PlaybookBlanks = z.infer<typeof PlaybookBlanksSchema>;
 export type PlaybookSlots = {
   name: string;
   contactName: string;
+  recipientEmail: string;
   role: string;
   yourName: string;
   portfolioUrl: string;
@@ -36,7 +38,7 @@ export type RenderedPlaybook = { subject: string; body: string; dmDraft: string;
 export function pickOutreachTemplate(entry: OutreachEntry, contact?: PublicContact): PlaybookTemplate {
   if (entry.draft?.kind === "followup" || entry.followUps.length > 0) return "followup";
   if (contact?.roleKind === "hr" || contact?.roleKind === "hiring" || entry.sourceKind === "email_hiring") return "role_hiring";
-  if (contact?.roleKind === "engineering") return "referral";
+  if (contact?.roleKind === "engineering" && !isRoleInbox(contact?.email ?? entry.email ?? "")) return "referral";
   if (contact?.roleKind === "founder" || entry.sourceKind === "funded_radar") return "founder_startup";
   return "role_hiring";
 }
@@ -55,6 +57,7 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
   return {
     name: entry.company || entry.domain || entry.founderHandle,
     contactName: contact?.name?.split(/\s+/)[0] ?? "",
+    recipientEmail: contact?.email ?? entry.email ?? "",
     role: entry.roleSummary || "engineering role",
     yourName: `${profile.name.first} ${profile.name.last}`.trim(),
     portfolioUrl: profile.links?.portfolio ?? "",
@@ -68,8 +71,6 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
 }
 
 const paras = (...parts: string[]): string[] => parts.filter((s) => s.trim().length > 0);
-const ROLE_WORDS = new Set(["jobs", "team", "admin", "jira", "careers", "hiring", "founder", "support", "hello", "info", "contact"]);
-
 /** Proper company name, never a raw domain or GitHub login. */
 export function cleanCompanyName(raw: string): string {
   const name = (raw ?? "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`]/g, "").trim();
@@ -89,10 +90,12 @@ export function cleanRole(raw: string): string {
 }
 
 /** Only a verified human display name earns a personal greeting. */
-export function greetingFor(rawName: string, company: string): string {
-  const name = (rawName ?? "").trim();
+export function greetingFor(rawName: string, company: string, recipientEmail = ""): string {
   const clean = cleanCompanyName(company);
-  if (/^[A-Z][a-z]{1,18}$/.test(name) && !ROLE_WORDS.has(name.toLowerCase()) && !name.toLowerCase().includes(clean.toLowerCase())) return `Hi ${name},`;
+  if (recipientEmail && isRoleInbox(recipientEmail)) return `Hi ${clean} team,`;
+  const first = verifiedFirstName(rawName, clean);
+  if (first) return `Hi ${first},`;
+  if (recipientEmail) return "Hi there,";
   return `Hi ${clean} team,`;
 }
 
@@ -107,11 +110,14 @@ const shortenSubject = (s: string): string => {
 export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
   const company = cleanCompanyName(slots.name);
   const role = cleanRole(slots.role);
-  const greeting = greetingFor(slots.contactName, company);
-  const skills2 = slots.verifiedSkills.slice(0, 2).join(" and ") || "TypeScript and Node.js";
+  const greeting = greetingFor(slots.contactName, company, slots.recipientEmail);
+  const normalizeTech = (s: string) => s.replace(/\bnode\.?js\b/gi, "Node.js").replace(/\btypescript\b/gi, "TypeScript")
+    .replace(/\bpostgres(?:ql)?\b/gi, "PostgreSQL").replace(/\bjavascript\b/gi, "JavaScript").replace(/\bpython\b/gi, "Python")
+    .replace(/\bredis\b/gi, "Redis").replace(/\breact\b/gi, "React").replace(/\bdocker\b/gi, "Docker").replace(/\bgo\b/g, "Go");
+  const skills2 = normalizeTech(slots.verifiedSkills.slice(0, 2).join(" and ") || "TypeScript and Node.js");
   const project = blanks.selectedProjectName;
   const obs = blanks.productObservation.replace(/[.!?]+$/, "");
-  const relevance = blanks.relevanceLine.replace(/[.!?]+$/, "");
+  const relevance = normalizeTech(blanks.relevanceLine.replace(/[.!?]+$/, ""));
 
   if (template === "dm") {
     const dmDraft = `Hey ${slots.contactName || "there"}, I came across ${company} and found your work on ${obs} interesting. I'm a ${slots.candidateRole} with experience in ${skills2}, and I've built ${project}. I'd love to connect and explore whether there could be a fit with your team. Portfolio: ${slots.portfolioUrl}`;
@@ -153,7 +159,7 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
     const subject = shortenSubject(`Quick question about ${role} at ${company}`);
     const body = paras(
       `${greeting}\nI came across the ${role} opening at ${company} and noticed that you work there.`,
-      `My experience includes ${skills2}, particularly ${slots.verifiedSkills[0] ?? "backend"}. I've also worked on ${project} (${relevance}).`,
+      `My experience includes ${skills2}, particularly ${normalizeTech(slots.verifiedSkills[0] ?? "backend")}. I've also built ${project}, ${relevance}.`,
       `Here's my portfolio for context: ${slots.portfolioUrl}.`,
       `If you think my profile could be a fit, would you be comfortable referring me?\nThanks for your time!\n${slots.yourName}`,
     ).join("\n\n");

@@ -69,6 +69,7 @@ import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releas
 import { startDecisionServer } from "./run/decisionServer.js";
 import { loadAnalytics } from "./run/analytics.js";
 import { formatEmailEval, loadEmailEvalSet, runEmailEval } from "./analytics/emailEval.js";
+import { formatDraftEval, runDraftEval, saveDraftEvalRun } from "./analytics/draftEvalSuite.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
 
@@ -124,7 +125,9 @@ program
   .action(async (o: { cities?: string; limit?: number; json?: boolean }) => {
     const result = await runGullyhire({ cities: o.cities?.split(",").map((s) => s.trim()).filter(Boolean), limit: o.limit });
     if (o.json) return console.log(JSON.stringify({ jobs: result.jobs.length, companies: result.companies.length, seeds: result.seeds, hand: result.hand, pages: result.pages }, null, 2));
-    console.log(`GullyHire: ${result.pages} pages, ${result.jobs} software fresher roles, ${result.companies} companies, ${result.seeds} boards seeded, ${result.hand} Apply by Hand.`);
+    console.log(`GullyHire: ${result.pages} pages · ${result.jobs.length} software fresher roles · ${result.companies.length} companies · ${result.seeds} boards seeded · ${result.hand} Apply by Hand`);
+    for (const j of result.jobs.slice(0, 5)) console.log(`  ${j.title} | ${j.company} | ${j.city} | ${j.experience || "Fresher"} | ${j.postedAt ?? "date unknown"}`);
+    if (result.jobs.length > 5) console.log(`  … ${result.jobs.length - 5} more (use --json for all)`);
   });
 
 program
@@ -400,11 +403,18 @@ program
   .description("Read local run analytics and inline feedback against the labeled gold set")
   .option("--json", "print the analytics as JSON")
   .option("--emails", "run the email-discovery waterfall against the local gold set")
-  .action(async (o: { json?: boolean; emails?: boolean }) => {
+  .option("--drafts", "evaluate every drafted lead across 7 recipient/prose/MIME/Kev checks")
+  .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean }) => {
     if (o.emails) {
       const summary = await runEmailEval(loadEmailEvalSet());
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
       return console.log(formatEmailEval(summary));
+    }
+    if (o.drafts) {
+      const summary = runDraftEval(loadOutreach().entries, loadProfile());
+      saveDraftEvalRun(summary);
+      if (o.json) return console.log(JSON.stringify(summary, null, 2));
+      return console.log(formatDraftEval(summary));
     }
     const a = loadAnalytics();
     if (o.json) return console.log(JSON.stringify(a, null, 2));
@@ -416,6 +426,7 @@ program
     for (const [source, row] of Object.entries(a.outreach.bySource)) {
       console.log(`  ${source}: ${row.total} leads · replied ${row.replies} (${Math.round(row.replyRate * 100)}%) · bounced ${row.bounced} (${Math.round(row.bounceRate * 100)}%)`);
     }
+    console.log(a.draftEval ? `Draft eval: ${a.draftEval.evaluated} drafted · ${Math.round(a.draftEval.overallReadyRate * 100)}% ready (7 checks)` : "Draft eval: no run yet (npx jev eval --drafts)");
   });
 
 program

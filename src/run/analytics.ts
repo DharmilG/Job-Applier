@@ -5,6 +5,7 @@ import { PATHS } from "../config.js";
 import { XOutreachFile, type OutreachEntry } from "../sources/xSchema.js";
 import { loadEmailEvalRuns, type EmailEvalSummary } from "../analytics/emailEval.js";
 import { gpuSnapshotSync, type GpuSnapshot } from "../util/gpuTelemetry.js";
+import { loadDraftEvalRuns, type DraftEvalSummary } from "../analytics/draftEvalSuite.js";
 import { withStore } from "../util/store.js";
 
 const DiscoverStat = z.object({ at: z.string(), collected: z.number(), preFiltered: z.number(), geoDropped: z.number(), rated: z.number(), queued: z.number(), jevCalls: z.number() });
@@ -124,6 +125,7 @@ export function loadAnalytics(files: { stats?: string; feedback?: string; usage?
   outreach: OutreachQuality;
   emailEval: EmailEvalSummary | null;
   gpu: GpuSnapshot;
+  draftEval: DraftEvalSummary | null;
 } {
   const runs = z.array(DiscoverStat).parse(readLines(files.stats ?? PATHS.discoverStats).filter((v) => DiscoverStat.safeParse(v).success));
   const feedback = z.array(FeedbackSchema).parse(readLines(files.feedback ?? PATHS.feedback).filter((v) => FeedbackSchema.safeParse(v).success));
@@ -142,5 +144,6 @@ export function loadAnalytics(files: { stats?: string; feedback?: string; usage?
     outreach: outreachQuality(leads?.success ? leads.data.entries : []),
     emailEval: loadEmailEvalRuns(files.emailEval).at(-1) ?? null,
     gpu: gpuSnapshotSync(),
+    draftEval: loadDraftEvalRuns().at(-1) ?? null,
   };
 }

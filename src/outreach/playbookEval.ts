@@ -12,6 +12,11 @@ export const BANNED_PHRASES = [
 
 const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
 
+/** Placeholder URLs must never reach a real Gmail draft or send. */
+export function hasPlaceholderUrl(text: string): boolean {
+  return /https?:\/\/\S*(?:\.invalid|\.example|example\.com|localhost|127\.0\.0\.1)\b|\[(?:link|portfolio|github|linkedin|url)\]/i.test(text);
+}
+
 /** Target-owned names and facts may be quoted in a draft; they are not candidate claims. */
 export function targetContext(entry: OutreachEntry): string[] {
   return [
@@ -43,6 +48,13 @@ export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "k
 
   if (/^Hi\s+[a-z0-9]+[-_][a-z0-9]+,/im.test(text)) problems.push("broken greeting: username or hyphenated name");
   if (/jira@|support@|noreply@/i.test(`${draft.subject} ${text}`)) problems.push("ticketing or service recipient in draft");
+  if (hasPlaceholderUrl(`${draft.subject} ${text}`)) problems.push("placeholder or invalid URL in draft");
+  for (const paren of text.match(/\(([^)]*)\)/g) ?? []) {
+    const inner = paren.slice(1, -1);
+    if (inner.includes(".") || inner.trim().split(/\s+/).filter(Boolean).length > 10) problems.push("parenthetical dump in body");
+  }
+  const salutation = /^Hi\s+([^,\n]+),/im.exec(text)?.[1]?.trim() ?? "";
+  if (salutation && !/^[A-Z][a-z]{1,18}$/.test(salutation) && !/\bteam$/i.test(salutation) && salutation !== "there") problems.push("malformed salutation");
   if (draft.subject.length > 68 || /\s$/.test(draft.subject)) problems.push("subject is truncated or malformed");
   const wiki = /\b(provides|is a|is an|offers|delivers|specializes in)\b/i;
   for (const sentence of text.split(/[.!?\n]+/)) {
