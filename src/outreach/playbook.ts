@@ -82,24 +82,39 @@ export function cleanCompanyName(raw: string): string {
 }
 
 /** Drops city/experience/urgency noise from a posting title. */
+const ROLE_KEYWORD = /engineer|developer|intern|designer|analyst|manager|architect|scientist|trainee|programmer|coder|qa|tester|devops|admin\b/i;
+/** Words that begin a role rather than name a company: "Backend Intern" is a role, "Odoo Software" is not. */
+const ROLE_MODIFIER = /^(senior|junior|jr|lead|staff|principal|founding|associate|chief|fullstack|full-stack|full stack|full|frontend|front|backend|back|software|web|mobile|data|machine|learning|ml|ai|product|platform|cloud|qa|devops|engineering|distributed|systems|site|graduate|fresher)\b/i;
+
 export function cleanRole(raw: string): string {
-  let role = (raw ?? "")
+  const stripNoise = (s: string) => s
     // Templated list pages, hashes and template fragments never belong in a subject.
     .replace(/[{}].*?[{}]/g, " ")
     .replace(/#[A-Za-z][\w-]*/g, " ")
     .replace(/[.·…]{2,}/g, " ")
-    .replace(/\b(job for fresher[^,]*|fresher\s*0[-–]\d+\s*y|urgent hiring|walk[- ]?in|immediate joiner|apply now|hiring)\b/gi, " ")
+    .replace(/\b(job for fresher[^,]*|fresher\s*0[-–]\d+\s*y|urgent hiring|walk[- ]?in|immediate joiner|apply now|hiring|training institute|academy|training|institute|college)\b/gi, " ")
     .replace(/\b(in|at|for)\s+(Bengaluru|Bangalore|Ahmedabad|Gandhinagar|Pune|Mumbai|Hyderabad|Delhi|Delhi NCR|Gurugram|Gurgaon|Noida|Chennai|Kolkata|Remote|India|Gujarat)\b/gi, " ")
     .replace(/[-–—]\s*(Remote|Hybrid|Onsite|In-office)\b/gi, " ")
-    .replace(/^[A-Z][a-z]+\s+(?=[A-Z])/, "")
+    .replace(/^(?:join|apply(?:\s+now)?|work(?:\s+with\s+us)?|we(?:'re| are) hiring(?:\s+a)?|hiring(?:\s+a)?)\b\s*/i, " ")
+    .replace(/\bas\s+(?:a|an)\s*$/i, " ")
     .replace(/[^\w\s+.#-]+/g, " ")
     .replace(/\s{2,}/g, " ")
-    .replace(/^[\s,|–-]+|[\s,|–-]+$/g, "")
     .trim();
+
+  const dropCompanyPrefix = (s: string): string => {
+    const prefix = /^([A-Za-z][a-z]+)\s+(?=[A-Z])/.exec(s)?.[1];
+    // Only drop the leading word when what follows is a role word and the leading word is not one itself.
+    if (prefix && !ROLE_MODIFIER.test(prefix) && ROLE_KEYWORD.test(s.slice(prefix.length).trim())) return s.slice(prefix.length).trim();
+    return s;
+  };
+
+  let role = stripNoise(raw ?? "");
   // A scraped list of related titles is reduced to its first real role.
-  const first = role.split(/\s*[,|]\s*/).find((s) => /engineer|developer|intern|designer|analyst|manager|architect|scientist|trainee/i.test(s) && s.length > 3);
-  if (first) role = first;
-  role = role.replace(/\s{2,}/g, " ").trim();
+  const first = role.split(/\s*[,|]\s*/).map((s) => dropCompanyPrefix(stripNoise(s))).find((s) => ROLE_KEYWORD.test(s) && s.length > 3);
+  if (first) role = first; else role = dropCompanyPrefix(role);
+  role = role.replace(/\s{2,}/g, " ").replace(/^[\s,|]+|[\s,|]+$/g, "").trim();
+  // Without a recognisable role there is no honest subject line at all.
+  if (!ROLE_KEYWORD.test(role)) return "Engineering role";
   // Only trim a trailing partial word when the slice actually cut the role short.
   const clipped = role.length > 60 ? role.slice(0, 60).replace(/\s+\S*$/, "").trim() : role;
   return clipped || "Engineering role";
