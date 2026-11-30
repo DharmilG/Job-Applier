@@ -90,7 +90,8 @@ export function extractPeople(html: string, sourceUrl: string): PublicPerson[] {
     if (platform === "linkedin" && !fromPath) continue;
     const name = (m[2] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || fromPath || new URL(url).pathname.split("/").filter(Boolean).pop() || platform;
     const roleKind: z.infer<typeof PublicPerson>["roleKind"] = /founder|ceo/i.test(name) ? "founder" : /hr|people|recruit|talent/i.test(name) ? "hr" : /engineer|developer/i.test(name) ? "engineering" : "other";
-    if (!out.has(url)) out.set(url, { name, roleKind, profileUrl: url, platform, sourceUrl });
+    const publicTitle = /title=["']([^"']+)["']/i.exec(m[0] ?? "")?.[1]?.trim().slice(0, 120) ?? "";
+    if (!out.has(url)) out.set(url, { name, roleKind, profileUrl: url, platform, sourceUrl, ...(publicTitle ? { title: publicTitle } : {}) });
   }
   return [...out.values()];
 }

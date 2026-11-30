@@ -2,7 +2,7 @@
 import type { Profile } from "../profile/schema.js";
 import type { EmailDraft, OutreachEntry, PublicContact } from "../sources/xSchema.js";
 import type { Policy } from "../run/policy.js";
-import { writeWithFallback, type WriterDeps, type WriterOutcome } from "../writer/harness.js";
+import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutcome } from "../writer/harness.js";
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
 
 const PRIORITY: Record<string, number> = { founder: 0, hiring: 1, hr: 2, engineering: 3, general: 4 };
@@ -18,7 +18,7 @@ const SYSTEM = [
 
 export type PlaybookDraftResult =
   | { ok: true; draft: EmailDraft; template: PlaybookTemplate; outcome: WriterOutcome }
-  | { ok: false; reason: string; template: PlaybookTemplate; outcome?: WriterOutcome };
+  | { ok: false; reason: string; template: PlaybookTemplate; outcome?: WriterOutcome; providerErrors?: ProviderError[] };
 
 /** Builds a draft from a single batched harness call, failing closed to a held lead. */
 export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts: { policy?: Policy | undefined; deps?: WriterDeps | undefined; now?: (() => Date) | undefined } = {}): Promise<PlaybookDraftResult> {
@@ -56,7 +56,7 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     meta: { purpose: "log", jobId: entry.id },
   }, opts.deps ?? {});
 
-  if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome };
+  if (!outcome.ok) return { ok: false, reason: outcome.reason, template, outcome, providerErrors: outcome.providerErrors };
 
   const blanks = outcome.value as PlaybookBlanks;
   const chosen = verified.find((p) => p.toLowerCase() === blanks.selectedProjectName.trim().toLowerCase());

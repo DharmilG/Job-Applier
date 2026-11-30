@@ -133,13 +133,17 @@ describe("outreach hygiene", () => {
       lead({ id: "local:1", sourceKind: "manual_domain", email: "", contacts: [
         { email: "someone@gmail.com", roleKind: "general", sourceUrl: "https://example.invalid", foundAt: "2026-11-01" },
       ], people: [{ name: "A", roleKind: "founder", profileUrl: "https://www.linkedin.com/in/amy-jiang/en", platform: "linkedin", sourceUrl: "https://example.invalid" }] }),
+      lead({ id: "garble", company: "Fintech To", founderHandle: "Fintech To", email: "founder@fintech.invalid" }),
+      lead({ id: "mega", sourceKind: "local_company", company: "google", domain: "google.com", email: "dev@google.com" }),
     ] })));
     writeFileSync(watchlist, JSON.stringify(XWatchlistFile.parse({ accounts: [
       { handle: "visajobsdaily", discoveredAt: "2026-11-01", lastCheckedAt: "2026-11-01", lastSeenTweetId: "1", hitCount: 1 },
       { handle: "real_founder", discoveredAt: "2026-11-01", lastCheckedAt: "2026-11-01", lastSeenTweetId: "1", hitCount: 1 },
     ] })));
     const s = cleanOutreach({ outreach, csv, watchlist });
-    expect(s.before).toBe(4);
+    expect(s.before).toBe(6);
+    expect(s.garbledRemoved).toBe(1);
+    expect(s.megaCapRemoved).toBe(1);
     expect(s.roundupsRemoved).toBe(1);
     expect(s.duplicatesRemoved).toBe(1);
     expect(s.migrated).toBe(1);

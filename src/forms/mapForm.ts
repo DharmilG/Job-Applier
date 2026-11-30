@@ -40,6 +40,9 @@ export const localTokenBudget = (): number => Math.floor(JEV_LOCAL.contextTokens
 
 /** A fresh 250-country/university dropdown must never produce a prompt larger than this. */
 export const MAX_CHOICE_PROMPT_TOKENS = 750;
+/** Conservative ceiling for ONE local question (instructions + all options) below the 1024 ubatch. */
+export const PER_QUESTION_TOKEN_CEILING = 800;
+export const conservativeTokens = (value: unknown): number => Math.ceil(JSON.stringify(value).length / 3);
 const NEUTRAL_OPTION = /^(other|prefer not to say|n\/a|not applicable|none|unknown|no preference|rather not say|not sure|undecided)$/i;
 
 function profileCorpus(profile: Profile): string {
@@ -62,7 +65,8 @@ function profileCorpus(profile: Profile): string {
 export function shortlistOptionIndices(options: DumpedField["options"], profile: Profile | undefined, title = ""): number[] {
   const all = options.map((_, i) => i);
   const label = (i: number) => (options[i]?.label || options[i]?.value || "").trim();
-  if (!profile || (all.length <= 20 && estimateTokens({ question: title, criteria: Object.fromEntries(all.map((i) => [`o${i}`, label(i)])) }) <= MAX_CHOICE_PROMPT_TOKENS)) return all;
+  const short = (s: string) => s.length > 120 ? `${s.slice(0, 117)}...` : s;
+  if (!profile || (all.length <= 20 && conservativeTokens({ question: short(title), criteria: Object.fromEntries(all.map((i) => [`o${i}`, short(label(i))])) }) <= PER_QUESTION_TOKEN_CEILING)) return all;
   const corpus = profileCorpus(profile);
   const scored = all.map((i) => {
     const lower = label(i).toLowerCase();
@@ -73,8 +77,8 @@ export function shortlistOptionIndices(options: DumpedField["options"], profile:
   }).sort((a, b) => b.points - a.points || a.i - b.i);
   for (let count = Math.min(20, scored.length); count >= 3; count--) {
     const picked = scored.slice(0, count).map((s) => s.i).sort((a, b) => a - b);
-    const criteria = Object.fromEntries(picked.map((i) => [`o${i}`, label(i)]));
-    if (estimateTokens({ question: title, criteria }) <= MAX_CHOICE_PROMPT_TOKENS) return picked;
+    const criteria = Object.fromEntries(picked.map((i) => [`o${i}`, short(label(i))]));
+    if (conservativeTokens({ question: short(title), criteria }) <= PER_QUESTION_TOKEN_CEILING) return picked;
   }
   return scored.slice(0, 3).map((s) => s.i);
 }
@@ -300,27 +304,38 @@ export function questionsFor(fields: DumpedField[], profile?: Profile): Question
         false: "A marketing or alert opt-in, or a statement that is not true of the candidate",
       });
     }
-    if (jevLocal()) capChoiceCriteria(q[f.id], f.label || f.name);
+    if (jevLocal()) capQuestion(q[f.id], f.label || f.name);
   }
   return q;
 }
 
-/** Keeps any local-mode choice question inside the ubatch budget, including long generic key lists. */
-function capChoiceCriteria(question: Question | undefined, label: string): void {
-  if (!question || question.type !== "choice" || !question.criteria) return;
-  if (estimateTokens(question.criteria) <= MAX_CHOICE_PROMPT_TOKENS) return;
+/** Keeps ONE local question (instructions + options) strictly under the 1024 ubatch. */
+export function capQuestion(question: Question | undefined, label: string): void {
+  if (!question) return;
+  if (question.instructions.length > 240) question.instructions = `${question.instructions.slice(0, 237)}...`;
+  if (question.type === "noul" && question.criteria) {
+    for (const key of ["true", "false"] as const) {
+      const value = question.criteria[key];
+      if (typeof value === "string" && value.length > 160) question.criteria[key] = `${value.slice(0, 157)}...`;
+    }
+  }
+  if (question.type !== "choice" || !question.criteria) return;
   const tokens = label.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2);
+  const trim = (s: string) => s.length > 140 ? `${s.slice(0, 137)}...` : s;
   const scored = Object.entries(question.criteria).map(([key, value]) => {
     const text = `${key} ${value}`.toLowerCase();
     const points = tokens.reduce((n, t) => n + (text.includes(t) ? 3 : 0), 0) + (NEUTRAL_OPTION.test(value) ? 50 : 0);
-    return { key, value, points };
+    return { key, value: trim(value), points };
   }).sort((a, b) => b.points - a.points || a.key.localeCompare(b.key));
-  for (const count of [20, 16, 12, 8, 5]) {
+  for (const count of [20, 16, 12, 8, 5, 3]) {
     const picked = scored.slice(0, count);
     const none = scored.find((s) => s.key === NONE);
     if (none && !picked.some((s) => s.key === NONE)) picked.push(none);
     const criteria = Object.fromEntries(picked.map((s) => [s.key, s.value]));
-    if (estimateTokens(criteria) <= MAX_CHOICE_PROMPT_TOKENS) { question.criteria = criteria; return; }
+    if (conservativeTokens({ question: question.instructions, criteria }) <= PER_QUESTION_TOKEN_CEILING) {
+      question.criteria = criteria;
+      return;
+    }
   }
 }
 

@@ -1,5 +1,6 @@
 /** Idempotent hygiene for stored outreach and the X watchlist. No network, no sends. */
 import { canonicalUrl } from "../jobs/normalize.js";
+import { MEGA_CAP_DOMAINS } from "../config.js";
 import { filterContactsForDomain } from "./deepContacts.js";
 import { isAggregator } from "../sources/xDiscover.js";
 import { loadOutreach, mutateOutreach, mutateWatchlist, saveOutreachCsv } from "../sources/xDiscover.js";
@@ -15,11 +16,14 @@ export type CleanSummary = {
   migrated: number;
   junkEmailsRemoved: number;
   botsRemoved: number;
+  garbledRemoved: number;
+  megaCapRemoved: number;
 };
 
 const PEDIGREE = /^former\s+\w+\s*|^nov vc\s*|former\s+\w+\s+|nov vc|weekly[- ]funding[- ]roundup|vc inflow dips/i;
 const ROUNDUP_URL = /weekly-funding-roundup|funding-roundup/i;
 const FREEMAIL_SOURCE = new Set(["email_hiring", "x"]);
+const GARBLED_TAIL = /\b(?:to|and|of|for|in|on|with)$/i;
 
 /** Shortest name without editorial prefixes wins. */
 function cleanestName(entry: OutreachEntry): string {
@@ -48,7 +52,7 @@ function isValidPersonUrl(url: string): boolean {
 /** Dedupes, prunes, migrates and normalises the stored records in one atomic pass. */
 export function cleanOutreach(files: { outreach?: string; csv?: string; watchlist?: string } = {}): CleanSummary {
   const before = loadOutreach(files.outreach).entries.length;
-  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0;
+  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0, garbledRemoved = 0, megaCapRemoved = 0;
   let entries: OutreachEntry[] = [];
 
   mutateOutreach((list) => {
@@ -59,6 +63,8 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
       if (PEDIGREE.test(e.company ?? "") || ROUNDUP_URL.test(article) || /^(?:former\s+\w+|nov vc)$/i.test((e.company ?? "").trim())) { roundupsRemoved++; continue; }
 
       e.company = cleanestName(e);
+      if (GARBLED_TAIL.test(e.company.trim())) { garbledRemoved++; continue; }
+      if (e.sourceKind === "local_company" && MEGA_CAP_DOMAINS.has((e.domain ?? "").toLowerCase().replace(/^www\./, ""))) { megaCapRemoved++; continue; }
       if (e.id.startsWith("local:") && e.sourceKind !== "local_company") { e.sourceKind = "local_company"; migrated++; }
       else if (e.id.startsWith("email:") && e.sourceKind !== "email_hiring") { e.sourceKind = "email_hiring"; migrated++; }
 
@@ -108,5 +114,5 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
   }, files.watchlist);
 
   saveOutreachCsv(entries, files.csv);
-  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved };
+  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved, garbledRemoved, megaCapRemoved };
 }

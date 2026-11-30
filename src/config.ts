@@ -695,6 +695,9 @@ export const WRITER_PROVIDERS_DEFAULT: Record<(typeof WRITER_PROVIDER_IDS)[numbe
 export const WRITER_MODELS_DEFAULT: Record<string, string> = {
   codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "flash", opencode: "flash", local: "kev-4b", human: "human",
 };
+/** Mega-cap platforms are never cold-email targets for local-company outreach. */
+export const MEGA_CAP_DOMAINS = new Set(["google.com", "microsoft.com", "amazon.com", "apple.com", "meta.com", "facebook.com"]);
+
 export const WRITER_HARNESS = {
   timeoutMs: 60_000,
   cooldownMs: 15 * 60_000,

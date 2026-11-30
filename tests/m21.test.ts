@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProfileSchema } from "../src/profile/schema.js";
-import { MAX_CHOICE_PROMPT_TOKENS, estimateTokens, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
+import { MAX_CHOICE_PROMPT_TOKENS, PER_QUESTION_TOKEN_CEILING, conservativeTokens, estimateTokens, questionsFor, shortlistOptionIndices } from "../src/forms/mapForm.js";
 import type { DumpedField } from "../src/forms/fields.js";
 import { calibratedUnit, scoreFromAnswers } from "../src/jobs/rate.js";
 import type { Answer } from "../src/jev/types.js";
@@ -50,6 +50,16 @@ describe("huge dropdown shortlist", () => {
     expect(estimateTokens(criteria)).toBeLessThanOrEqual(MAX_CHOICE_PROMPT_TOKENS);
     expect(Object.values(criteria)).toContain("Other");
     for (const key of Object.keys(criteria)) if (key !== "__none__") expect(options[Number(key.slice(1))]).toBeDefined();
+  });
+
+  it("caps a Meesho-sized >1500-token question under 800 conservative tokens", () => {
+    process.env.JEV_PROVIDER = "local";
+    const options = Array.from({ length: 120 }, (_, i) => ({ value: `v${i}`, label: `Option ${i} — ${"long descriptive answer ".repeat(6)}` }));
+    const f = field({ label: `Which ${"detailed eligibility description ".repeat(20)} applies to you?`, hint: "read this carefully ".repeat(30), options });
+    const raw = conservativeTokens({ question: `${f.label} ${f.hint}`, criteria: Object.fromEntries(options.map((o, i) => [`o${i}`, o.label])) });
+    expect(raw).toBeGreaterThan(1500);
+    const capped = questionsFor([f], profile);
+    expect(conservativeTokens(capped.f0)).toBeLessThanOrEqual(PER_QUESTION_TOKEN_CEILING);
   });
 
   it("caps a long generic key list on a text field in local mode", () => {

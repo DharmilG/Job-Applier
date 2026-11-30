@@ -1,7 +1,7 @@
 /** Quiet India/APAC company discovery through a few meaningful public search queries. */
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { SEARCH } from "../config.js";
+import { MEGA_CAP_DOMAINS, SEARCH } from "../config.js";
 import { searchQuery, type SearchOptions } from "./searchDorks.js";
 import { findContacts, normalizeDomain } from "../outreach/findContacts.js";
 import { researchCompany } from "../outreach/research.js";
@@ -36,7 +36,7 @@ export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPac
   for (const result of results.slice(0, 12)) {
     let domain: string | undefined;
     try { domain = normalizeDomain(new URL(result.url).hostname); } catch { continue; }
-    if (!domain || domain.split(".").length < 2) continue;
+    if (!domain || domain.split(".").length < 2 || MEGA_CAP_DOMAINS.has(domain)) continue;
     let contacts: OutreachEntry["contacts"] = [];
     let brief: ResearchBrief | undefined;
     if (opts.enrich !== false) {

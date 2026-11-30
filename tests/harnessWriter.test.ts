@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { WRITER_HARNESS } from "../src/config.js";
-import { parseCodexJsonl, parseJsonLoose, providerCommand, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
+import { isSpawnable, launchCommand, parseCodexJsonl, parseJsonLoose, providerCommand, writeWithFallback, type WriterDeps } from "../src/writer/harness.js";
 import { loadPolicy } from "../src/run/policy.js";
 import { outreachSearch } from "../src/outreach/search.js";
 import { runOutreach } from "../src/outreach/autoSend.js";
@@ -30,6 +30,35 @@ function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; auth
 }
 
 describe("writer harness", () => {
+  it("launches Windows .ps1 and .cmd shims without shell:true", () => {
+    const ps = launchCommand("C:/tools/freebuff.ps1", ["--cwd", "sandbox"]);
+    expect(ps.cmd).toBe("powershell.exe");
+    expect(ps.args).toEqual(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/tools/freebuff.ps1", "--cwd", "sandbox"]);
+    const bat = launchCommand("C:/tools/agy.cmd", ["-p"]);
+    expect(bat.cmd).toBe("cmd.exe");
+    expect(bat.args).toEqual(["/d", "/s", "/c", "C:/tools/agy.cmd -p"]);
+    expect(launchCommand("C:/tools/agy.exe", ["-p"])).toEqual({ cmd: "C:/tools/agy.exe", args: ["-p"] });
+    expect(isSpawnable("C:/tools/freebuff.ps1")).toBe(true);
+    expect(isSpawnable(null)).toBe(false);
+  });
+
+  it("passes agy --print-timeout as a Go duration string", () => {
+    const command = providerCommand("antigravity", "flash", "fill");
+    expect(command?.args).toContain("60s");
+    expect(command?.args).not.toContain("60000");
+  });
+
+  it("preserves structured provider errors on human failover", async () => {
+    const d = deps({ authFor: "codex" });
+    const p = base ? { ...base, writerChain: ["codex"] as Array<"codex"> } : undefined;
+    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.providerErrors.map((e) => e.provider)).toEqual(["codex"]);
+      expect(out.reason).toContain("codex (");
+    }
+  });
+
   it("parses fenced JSON strictly", () => {
     expect(parseJsonLoose('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(() => parseJsonLoose("no json here")).toThrow();
@@ -119,7 +148,9 @@ describe("writer harness", () => {
   });
 
   it("auto mode refuses to send while outreachAutoSend is off", async () => {
-    const summary = await runOutreach({ dry: false, count: 1, files: {} });
+    const summary = await runOutreach({ dry: false, count: 1, files: {} }, {
+      draft: async () => ({ subject: "s", body: "hi ".repeat(40), resumeVariant: "default" as const }),
+    });
     expect(summary.autoSendEnabled).toBe(false);
     expect(summary.sent).toBe(0);
   });

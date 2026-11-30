@@ -749,9 +749,10 @@ program
   .option("--dry", "with run: prepare drafts without sending")
   .option("--count <n>", "with run: process at most n leads", int)
   .option("--json", "print the summary as JSON")
-  .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean }) => {
+  .option("--pack <pack>", "with search: all | email_hiring | funded | local")
+  .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean; pack?: string }) => {
     if (action === "search") {
-      const requested = (args[0] ?? "all") as SearchPack;
+      const requested = (o.pack ?? args[0] ?? "all") as SearchPack;
       const pack = SEARCH_PACKS.includes(requested) ? requested : "all";
       const result = await outreachSearch(pack);
       if (o.json) return console.log(JSON.stringify(result, null, 2));
@@ -776,7 +777,7 @@ program
     if (action === "clean") {
       const s = cleanOutreach();
       if (o.json) return console.log(JSON.stringify(s, null, 2));
-      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
+      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.garbledRemoved} garbled names · ${s.megaCapRemoved} mega-cap · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
     }
     if (action === "list") {
       const leads = loadOutreach().entries;

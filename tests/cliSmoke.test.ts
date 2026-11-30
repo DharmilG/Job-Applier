@@ -14,7 +14,7 @@ describe("CLI registration smoke", () => {
     const outreach = program.commands.find((c) => c.name() === "outreach");
     expect(outreach).toBeDefined();
     const flags = (outreach?.options ?? []).map((o) => o.long);
-    expect(flags).toEqual(expect.arrayContaining(["--dry", "--count", "--json", "--followup"]));
+    expect(flags).toEqual(expect.arrayContaining(["--dry", "--count", "--json", "--followup", "--pack"]));
     expect(outreach?.description()).toMatch(/run|clean|add|draft|list/);
   });
 

@@ -26,9 +26,10 @@ export type WriterCall = {
   policy?: Policy | undefined;
   meta?: { purpose?: "log" | "resolve" | "tailor"; jobId?: string } | undefined;
 };
+export type ProviderError = { provider: WriterProviderId; reason: string };
 export type WriterOutcome =
   | { ok: true; provider: WriterProviderId; value: unknown; raw: string }
-  | { ok: false; provider: WriterProviderId; reason: string; human: boolean };
+  | { ok: false; provider: WriterProviderId; reason: string; human: boolean; providerErrors: ProviderError[] };
 
 export type WriterDeps = {
   now?: () => Date;
@@ -86,7 +87,8 @@ export function providerCommand(id: WriterProviderId, model: string, prompt: str
       return { cmd: "freebuff", args: ["--cwd", WRITER_HARNESS.sandbox], stdin: prompt };
     case "antigravity":
       // Verified: -p/--print, --output-format json, --model, --print-timeout, --sandbox.
-      return { cmd: "agy", args: ["-p", "--sandbox", "--output-format", "json", "--model", model, "--print-timeout", String(WRITER_HARNESS.timeoutMs), prompt] };
+      // Verified: --print-timeout takes a Go duration string ("60s"), not raw milliseconds.
+      return { cmd: "agy", args: ["-p", "--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(WRITER_HARNESS.timeoutMs / 1000)}s`, prompt] };
     case "opencode":
       // Verified: `opencode run --format json --model provider/model <message>`.
       return { cmd: "opencode", args: ["run", "--format", "json", "--model", model, prompt] };
@@ -94,6 +96,19 @@ export function providerCommand(id: WriterProviderId, model: string, prompt: str
     case "human":
       return null;
   }
+}
+
+/** Converts a resolved PATH entry into an argv the harness can actually spawn. */
+export function launchCommand(resolved: string, args: string[]): { cmd: string; args: string[] } {
+  if (/\.ps1$/i.test(resolved)) return { cmd: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolved, ...args] };
+  if (/\.(cmd|bat)$/i.test(resolved)) return { cmd: "cmd.exe", args: ["/d", "/s", "/c", [resolved, ...args].join(" ")] };
+  return { cmd: resolved, args };
+}
+
+/** True when the resolved target has an extension the harness knows how to launch. */
+export function isSpawnable(resolved: string | null): boolean {
+  if (!resolved) return false;
+  return /\.(ps1|cmd|bat|exe)$/i.test(resolved) || !/[\/\\]\.[^./\\]+$/.test(resolved);
 }
 
 const defaultWhich = async (cmd: string): Promise<string | null> => {
@@ -128,7 +143,8 @@ export async function writerStatus(opts: { now?: () => Date; deps?: Pick<WriterD
   const out: Array<{ id: WriterProviderId; installed: boolean; enabled: boolean; model: string; coolingDown: boolean; lastError?: string | undefined }> = [];
   for (const id of chain) {
     const command = providerCommand(id, WRITER_MODELS_DEFAULT[id] ?? "auto", "");
-    const installed = id === "human" || id === "local" ? true : !!(command && await which(command.cmd));
+    const resolved = command ? await which(command.cmd) : null;
+    const installed = id === "human" || id === "local" ? true : isSpawnable(resolved);
     const until = cooldowns.get(id) ?? 0;
     out.push({ id, installed, enabled: gate(opts.policy, id), model: WRITER_MODELS_DEFAULT[id] ?? "auto", coolingDown: until > now().getTime() });
   }
@@ -143,13 +159,21 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
   const exec = deps.exec ?? defaultExec;
   const policy = call.policy;
   let last = "no writer produced valid JSON";
+  const providerErrors: ProviderError[] = [];
+  const note = (provider: WriterProviderId, reason: string): void => {
+    last = reason;
+    providerErrors.push({ provider, reason: reason.slice(0, 200) });
+  };
 
   for (const id of chainOf(policy)) {
-    if (!gate(policy, id)) { last = `${id} is switched off`; continue; }
+    if (!gate(policy, id)) { note(id, `${id} is switched off`); continue; }
     const until = cooldowns.get(id) ?? 0;
-    if (until > now().getTime()) { last = `${id} is cooling down`; continue; }
+    if (until > now().getTime()) { note(id, `${id} is cooling down`); continue; }
 
-    if (id === "human") return { ok: false, provider: "human", reason: "held for the person to write", human: true };
+    if (id === "human") {
+      const detail = providerErrors.length ? `; failed: ${providerErrors.map((e) => `${e.provider} (${e.reason})`).join(" | ")}` : "";
+      return { ok: false, provider: "human", reason: `held for the person to write${detail}`, human: true, providerErrors };
+    }
     const model = (policy?.writerModels?.[id] ?? WRITER_MODELS_DEFAULT[id] ?? "auto") as string;
 
     if (id === "local") {
@@ -160,7 +184,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
         const value = call.schema.parse(parseJsonLoose(raw));
         return { ok: true, provider: id, value, raw };
       } catch (err) {
-        last = String(err instanceof Error ? err.message : err);
+        note(id, String(err instanceof Error ? err.message : err));
         cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
         continue;
       }
@@ -169,25 +193,27 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
     const command = providerCommand(id, model, call.prompt);
     if (!command) { last = `${id} has no safe headless command`; continue; }
     const found = await which(command.cmd);
-    if (!found) {
+    if (!found || !isSpawnable(found)) {
       cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
-      last = `${command.cmd} is not installed`;
+      note(id, `${command.cmd} is not installed or not spawnable`);
       continue;
     }
+    const launch = launchCommand(found, command.args);
     try {
       mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-      const stdout = await exec(command.cmd, command.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
+      const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: WRITER_HARNESS.timeoutMs, stdin: command.stdin });
       if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
       const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
       const value = call.schema.parse(parseJsonLoose(raw));
       return { ok: true, provider: id, value, raw };
     } catch (err) {
-      last = String(err instanceof Error ? err.message : err);
+      let reason = String(err instanceof Error ? err.message : err);
+      if (AUTH_PATTERN.test(reason)) reason = `${id} authentication error: ${reason.slice(0, 120)}`;
+      else if (QUOTA_PATTERN.test(reason)) reason = `${id} quota/rate limit: ${reason.slice(0, 120)}`;
+      note(id, reason);
       cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
-      if (AUTH_PATTERN.test(last)) last = `${id} authentication error: ${last.slice(0, 120)}`;
-      else if (QUOTA_PATTERN.test(last)) last = `${id} quota/rate limit: ${last.slice(0, 120)}`;
       continue;
     }
   }
-  return { ok: false, provider: "human", reason: last.slice(0, 200) || FAIL_PATTERN.source, human: true };
+  return { ok: false, provider: "human", reason: last.slice(0, 200) || FAIL_PATTERN.source, human: true, providerErrors };
 }
