@@ -6,7 +6,7 @@ import { PublicContact, PublicPerson } from "../sources/xSchema.js";
 import { searchQuery } from "../sources/searchDorks.js";
 import { cleanEmailAddress, extractDeepEmails, extractSitemapUrls, filterContactsForDomain, isDecisionMaker, normalizeScraped, roleKindFor } from "./deepContacts.js";
 import { isHardBlocked } from "./recipientGuard.js";
-import { discoverGithubContacts, githubOrgFromHtml } from "./githubContacts.js";
+import { discoverGithubContacts, detectGithubOrgStack, githubOrgFromHtml } from "./githubContacts.js";
 import { hunterEmails, snovEmails } from "./paidEmailApis.js";
 import { checkMx, type MxResolver } from "./verify.js";
 
@@ -16,6 +16,8 @@ export const ContactScan = z.object({
   people: z.array(PublicPerson),
   atsLinks: z.array(z.string()),
   pages: z.array(z.string()),
+  /** Languages of the company's public GitHub org repos, most common first. */
+  techStack: z.array(z.string()).default([]),
 });
 export type ContactScan = z.infer<typeof ContactScan>;
 
@@ -175,12 +177,19 @@ export async function findContacts(input: string | string[], now = () => new Dat
     }
 
     // Layer 2: public GitHub org and commit authors on the company's own domain.
+    // The same org's repo languages are the company's verified public stack.
+    let techStack: string[] = [];
     const org = githubOrgFromHtml(siteHtml);
     if (org) {
       const ghDeps: Parameters<typeof discoverGithubContacts>[2] = { now };
       if (deps.getJson) ghDeps.getJson = deps.getJson;
       if (deps.githubToken) ghDeps.token = deps.githubToken;
       add(await discoverGithubContacts(org, domain, ghDeps));
+      try {
+        techStack = await detectGithubOrgStack(org, ghDeps);
+      } catch {
+        /* an unreadable org says nothing about the stack */
+      }
     }
 
     // Layer 3: one capped domain dork when no decision-maker address was found.
@@ -231,7 +240,7 @@ export async function findContacts(input: string | string[], now = () => new Dat
     }
     for (const c of emails.values()) c.mxStatus = mx.get(c.email.split("@")[1] ?? "") === "valid" ? "valid" : "invalid";
 
-    out.push(ContactScan.parse({ domain, contacts: [...emails.values()], people: [...people.values()], atsLinks: [...ats], pages }));
+    out.push(ContactScan.parse({ domain, contacts: [...emails.values()], people: [...people.values()], atsLinks: [...ats], pages, techStack }));
   }
   return out;
 }

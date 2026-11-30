@@ -6,6 +6,9 @@ import { isAggregator } from "../sources/xDiscover.js";
 import { loadOutreach, mutateOutreach, mutateWatchlist, saveOutreachCsv } from "../sources/xDiscover.js";
 import { profileNameFromUrl } from "./findContacts.js";
 import { isHardBlocked, isTrainingInstitute } from "./recipientGuard.js";
+import { discardRecordedDraft } from "./delivery.js";
+import type { ComposeClient } from "../mail/gmail.js";
+import type { SecretStore } from "../accounts/secrets.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
 
 export type CleanSummary = {
@@ -21,6 +24,8 @@ export type CleanSummary = {
   megaCapRemoved: number;
   trainingRemoved: number;
   brokenDraftsCleared: number;
+  /** Gmail draft ids this pass removed from the record and which should be deleted. */
+  discardedDraftIds: string[];
 };
 
 const PEDIGREE = /^former\s+\w+\s*|^nov vc\s*|former\s+\w+\s+|nov vc|weekly[- ]funding[- ]roundup|vc inflow dips/i;
@@ -55,8 +60,10 @@ function isValidPersonUrl(url: string): boolean {
 /** Dedupes, prunes, migrates and normalises the stored records in one atomic pass. */
 export function cleanOutreach(files: { outreach?: string; csv?: string; watchlist?: string } = {}): CleanSummary {
   const before = loadOutreach(files.outreach).entries.length;
-  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0, garbledRemoved = 0, megaCapRemoved = 0, trainingRemoved = 0, brokenDraftsCleared = 0;
+  let duplicatesRemoved = 0, roundupsRemoved = 0, slugsFixed = 0, migrated = 0, junkEmailsRemoved = 0, garbledRemoved = 0, megaCapRemoved = 0, trainingRemoved = 0, brokenDraftsCleared = 0, cloudDraftsToDiscard = 0;
   let entries: OutreachEntry[] = [];
+  // Draft ids this pass dropped from the record; the caller deletes them from Gmail.
+  const discardedDraftIds = new Set<string>();
 
   mutateOutreach((list) => {
     let out: OutreachEntry[] = [];
@@ -69,9 +76,14 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
       if (GARBLED_TAIL.test(e.company.trim())) { garbledRemoved++; continue; }
       if (e.sourceKind === "local_company" && MEGA_CAP_DOMAINS.has((e.domain ?? "").toLowerCase().replace(/^www\./, ""))) { megaCapRemoved++; continue; }
       // A training institute, coaching academy or placement scheme is never a hiring employer.
-      if (isTrainingInstitute(e.company, e.roleSummary, e.domain, e.replySnippet, e.founderHandle, e.email, e.tweetUrl)) { trainingRemoved++; continue; }
+      if (isTrainingInstitute(e.company, e.roleSummary, e.domain, e.replySnippet, e.founderHandle, e.email, e.tweetUrl)) {
+        if (e.draftId) discardedDraftIds.add(e.draftId);
+        trainingRemoved++;
+        continue;
+      }
       // Any previously rendered broken draft is discarded so the lead is drafted again cleanly.
       if (isBrokenDraft(e.draft)) {
+        if (e.draftId) discardedDraftIds.add(e.draftId);
         e.draft = undefined;
         delete (e as OutreachEntry & { draftId?: string }).draftId;
         delete (e as OutreachEntry & { threadId?: string }).threadId;
@@ -79,6 +91,7 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
         delete (e as OutreachEntry & { draftEval?: unknown }).draftEval;
         e.sendStatus = "none";
         brokenDraftsCleared++;
+        cloudDraftsToDiscard++;
       }
       if (e.id.startsWith("local:") && e.sourceKind !== "local_company") { e.sourceKind = "local_company"; migrated++; }
       else if (e.id.startsWith("email:") && e.sourceKind !== "email_hiring") { e.sourceKind = "email_hiring"; migrated++; }
@@ -131,7 +144,21 @@ export function cleanOutreach(files: { outreach?: string; csv?: string; watchlis
   }, files.watchlist);
 
   saveOutreachCsv(entries, files.csv);
-  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved, garbledRemoved, megaCapRemoved, trainingRemoved, brokenDraftsCleared };
+  return { before, after: entries.length, duplicatesRemoved, roundupsRemoved, slugsFixed, migrated, junkEmailsRemoved, botsRemoved, garbledRemoved, megaCapRemoved, trainingRemoved, brokenDraftsCleared, discardedDraftIds: [...discardedDraftIds] };
+}
+
+/**
+ * Runs the clean pass and then deletes ONLY the Gmail drafts this pass just dropped from the
+ * record. Each id came from `entry.draftId`, written by this tool, so no unrelated draft is
+ * ever listed or touched. Best effort: a 404 or a disconnected Gmail is not an error.
+ */
+export async function cleanOutreachAndDiscardDrafts(
+  files: { outreach?: string; csv?: string; watchlist?: string } = {},
+  deps: { compose?: ComposeClient | null; store?: SecretStore } = {},
+): Promise<CleanSummary> {
+  const summary = cleanOutreach(files);
+  for (const id of summary.discardedDraftIds) await discardRecordedDraft(id, deps);
+  return summary;
 }
 
 /** A draft that renders an incomplete blank, a truncation, an em-dash or invented filler is unusable. */
@@ -145,5 +172,8 @@ export function isBrokenDraft(draft: OutreachEntry["draft"]): boolean {
     || /short demo|available on request/i.test(text)
     || /[{}#]/i.test(text)
     || /as a n? opportunity/i.test(text)
+    // A placeholder role phrase and a mangled acronym are the two check-9 failures.
+    || /the engineering role opening|about engineering role at|the engineering role opportunity|the engineering role at/i.test(text)
+    || /\b(Ai|Ml|Saas|Erp|Api)\b/.test(text)
   );
 }

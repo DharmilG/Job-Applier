@@ -5,13 +5,15 @@ import { PATHS } from "../config.js";
 import { withStore } from "../util/store.js";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
-import { hasPlaceholderUrl, playbookProblems, hasTrainingInstituteContext } from "../outreach/playbookEval.js";
+import { hasPlaceholderUrl, playbookProblems, hasTrainingInstituteContext, stackAndCasingProblems } from "../outreach/playbookEval.js";
 import { classifyRecipientEmail, isRoleInbox, verifiedFirstName } from "../outreach/recipientGuard.js";
 import { cleanCompanyName, greetingFor } from "../outreach/playbook.js";
+import { pickDynamicStackAndProject, type DynamicChoice } from "../outreach/techStack.js";
 
 export const CHECKS = [
   "recipient_suitability", "salutation_coherence", "template_coherence", "url_claim_integrity",
-  "readability_prose", "completeness_punctuation", "distraction_free_prose", "kev4b_scores",
+  "readability_prose", "completeness_punctuation", "distraction_free_prose",
+  "stack_and_casing_coherence", "kev4b_scores",
 ] as const;
 export type CheckName = (typeof CHECKS)[number];
 
@@ -74,6 +76,14 @@ export function runDraftEval(entries: OutreachEntry[], profile: Profile, now = n
       && !hasTrainingInstituteContext(entry);
     if (!checks.distraction_free_prose) failures.push("em-dash, invented filler or training institute");
 
+    // Check #9: the emphasised language agrees with the company's public stack and the chosen
+    // project, acronyms stay uppercase, and no placeholder role phrase was rendered.
+    const choice: DynamicChoice = pickDynamicStackAndProject(entry, profile);
+    const detectedChoice = { skillPair: choice.skillPair, projectId: choice.projectId };
+    const stackProblems = stackAndCasingProblems(draft, profile, entry, detectedChoice);
+    checks.stack_and_casing_coherence = stackProblems.length === 0;
+    if (!checks.stack_and_casing_coherence) failures.push(...stackProblems.slice(0, 3));
+
     const scores = entry.draftEval?.scores ?? {};
     checks.kev4b_scores = (scores.is_personalized_to_company ?? 0) >= 0.45 && (scores.matches_candidate_stack ?? 0) >= 0.55
       && (scores.sounds_like_spam_or_template ?? 1) <= 0.30 && (scores.professional_and_concise ?? 0) >= 0.70;
@@ -87,7 +97,7 @@ export function runDraftEval(entries: OutreachEntry[], profile: Profile, now = n
     details.push({ id: entry.id, checks, failures });
   }
   const evaluated = details.length;
-  // autoSendReady needs a verified Gmail draft AND every one of the eight checks.
+  // autoSendReady needs a verified Gmail draft AND every one of the nine checks.
   const autoSendReady = details.filter((d) => CHECKS.every((c) => d.checks[c])
     && !d.failures.some((f) => /no verified Gmail draft/i.test(f))).length;
   const passRate = Object.fromEntries(CHECKS.map((c) => [c, evaluated ? details.filter((d) => d.checks[c]).length / evaluated : 0])) as Record<CheckName, number>;

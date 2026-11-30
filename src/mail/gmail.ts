@@ -251,6 +251,8 @@ export const COMPOSE_TOKEN_EXPIRED = "Gmail compose token expired (7-day Testing
 export type ComposeClient = {
   createDraft(rawBase64Url: string, threadId?: string): Promise<{ id: string; messageId: string }>;
   sendMessage(rawBase64Url: string, threadId?: string): Promise<{ id: string; threadId: string }>;
+  /** Deletes exactly one draft the tool itself created. Optional so tests can omit it. */
+  deleteDraft?(draftId: string): Promise<void>;
 };
 
 /** True when a Gmail error is the 7-day Testing-mode refresh-token expiry. */
@@ -294,6 +296,14 @@ export function gmailComposeClient(store: SecretStore, opts: { file?: string; fe
     async sendMessage(rawBase64Url, threadId) {
       const r = await post(`${GMAIL.apiUrl}/messages/send`, { raw: rawBase64Url, ...(threadId ? { threadId } : {}) });
       return { id: r.id, threadId: r.threadId ?? r.id };
+    },
+    async deleteDraft(draftId) {
+      // Only a draft the tool created is named by id. Nothing is ever listed, and a draft that
+      // Gmail already removed is a 404, which is success here.
+      const res = await fetcher(`${GMAIL.apiUrl}/drafts/${encodeURIComponent(draftId)}`, {
+        method: "DELETE", headers: { authorization: await bearer() }, signal: AbortSignal.timeout(GMAIL.timeoutMs),
+      });
+      if (!res.ok && res.status !== 404) throw new Error(`Gmail did not answer (${res.status})`);
     },
   };
 }

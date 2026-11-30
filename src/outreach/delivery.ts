@@ -1,3 +1,25 @@
+/**
+ * Deletes ONLY the specific Gmail draft a lead is recorded as holding. The id comes from
+ * `entry.draftId`, written by this tool when it created that draft, so an unrelated user
+ * draft is never listed, read or touched. A 404 means Gmail already dropped it: success.
+ * Returns true when the cloud draft is gone (deleted or absent).
+ */
+export async function discardRecordedDraft(
+  draftId: string,
+  deps: { compose?: ComposeClient | null; store?: SecretStore } = {},
+): Promise<boolean> {
+  const id = (draftId ?? "").trim();
+  if (!id || !/^[A-Za-z0-9]{2,64}$/.test(id)) return false;
+  const compose = deps.compose !== undefined ? deps.compose : gmailComposeClient(deps.store ?? defaultStore());
+  if (!compose?.deleteDraft) return false;
+  try {
+    await compose.deleteDraft(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Three delivery tiers for founder outreach. Nothing is sent without the person's action. */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { OUTREACH } from "../config.js";
@@ -67,6 +89,11 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   if (!existsSync(attach.path) || statSync(attach.path).size === 0) throw new Error("resume.pdf is missing or empty; nothing was created");
   const data = readFileSync(attach.path);
   const attachments = [attach.filename];
+  // A forced replace with a recorded draft drops the cloud draft it owns before the new one
+  // is created, so Gmail never keeps a stale copy beside the fresh one.
+  if (input.force && input.tier !== "tier1_manual" && lead.draftId && !isFollowUp && !input.inReplyTo) {
+    await discardRecordedDraft(lead.draftId, deps);
+  }
   if (!input.force && input.tier !== "tier1_manual" && lead.sendStatus === "drafted" && lead.draftId && !isFollowUp && !input.inReplyTo) {
     throw new Error("a draft already exists for this lead; pass --force to replace it");
   }

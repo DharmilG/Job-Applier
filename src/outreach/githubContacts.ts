@@ -5,6 +5,7 @@
 import { getJson as httpGetJson } from "../util/http.js";
 import { registerSecret } from "../util/redact.js";
 import { contact, roleKindFor } from "./deepContacts.js";
+import { githubLanguagesFromData } from "./techStack.js";
 import { PublicContact } from "../sources/xSchema.js";
 
 const BOT = /^(?:dependabot|github-actions|renovate|bot|ci|noreply|no-reply)/i;
@@ -117,3 +118,26 @@ export async function discoverGithubContacts(org: string, domain: string, deps: 
 
 /** Kept for callers that only need the role of a GitHub contact. */
 export const githubRole = roleKindFor;
+
+/** Repo languages of a public GitHub org, most common first. Re-exported for the stack detector. */
+export { githubLanguagesFromData as parseGithubLanguages } from "./techStack.js";
+
+/** Reads the public repo-language signal of a GitHub org without touching any contact data. */
+export async function detectGithubOrgStack(org: string, deps: GithubDeps = {}): Promise<string[]> {
+  const safeOrg = org.replace(/[^A-Za-z0-9_.-]/g, "");
+  if (!safeOrg) return [];
+  const token = deps.token ?? process.env.GITHUB_TOKEN?.trim();
+  if (token) registerSecret(token);
+  const headers: Record<string, string> = {
+    accept: "application/vnd.github+json",
+    "user-agent": "jev-job-search",
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  };
+  const getJson = deps.getJson ?? ((url: string) => httpGetJson(url, { headers, cacheMs: 0 }));
+  try {
+    const data = await getJson(`https://api.github.com/orgs/${encodeURIComponent(safeOrg)}/repos?sort=updated&per_page=30`, headers);
+    return githubLanguagesFromData(data);
+  } catch {
+    return [];
+  }
+}

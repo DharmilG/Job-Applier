@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry, PublicContact } from "../sources/xSchema.js";
 import { isRoleInbox, verifiedFirstName } from "./recipientGuard.js";
+import { acronymDisplay, isAcronym, detectEntryStack } from "./techStack.js";
 
 export const PLAYBOOK_TEMPLATES = ["founder_startup", "role_hiring", "referral", "freelance_client", "dm", "followup"] as const;
 export type PlaybookTemplate = (typeof PLAYBOOK_TEMPLATES)[number];
@@ -54,6 +55,10 @@ export type PlaybookSlots = {
   verifiedSkills: string[];
   /** Only enabled proofs, best stack-match first. */
   proofs: ProofSlot[];
+  /** A grounded "your work with Python and TypeScript" phrase from public stack evidence. */
+  stackPhrase: string;
+  /** False when the lead names no specific posting, so role templates must not name one. */
+  roleKnown: boolean;
   internshipProof: string;
 };
 
@@ -65,8 +70,18 @@ export function pickOutreachTemplate(entry: OutreachEntry, contact?: PublicConta
   if (contact?.roleKind === "hr" || contact?.roleKind === "hiring" || entry.sourceKind === "email_hiring") return "role_hiring";
   if (contact?.roleKind === "engineering" && !isRoleInbox(contact?.email ?? entry.email ?? "")) return "referral";
   if (contact?.roleKind === "founder" || entry.sourceKind === "funded_radar") return "founder_startup";
+  // No named posting and no hiring alias: ask to build with them, never about "the engineering role".
+  if (!hasNamedRole(entry)) return "founder_startup";
   return "role_hiring";
 }
+
+/** False when the lead carries no specific job title, so role templates must not name one. */
+export function hasNamedRole(entry: { roleSummary?: string }): boolean {
+  return cleanRole(entry.roleSummary ?? "") !== ROLE_FALLBACK;
+}
+
+/** The phrase a role template names when there is genuinely no specific posting. */
+export const ROLE_FALLBACK = "Engineering role";
 
 /** Names that may appear as proof: profile projects, proof library and employers, never a model invention. */
 export function verifiedProjectNames(profile: Profile): string[] {
@@ -102,11 +117,17 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
   const proofs = [...enabledProofs(profile)].sort((a, b) =>
     b.stack.filter((s) => skills.some((k) => k.toLowerCase() === s.toLowerCase())).length
     - a.stack.filter((s) => skills.some((k) => k.toLowerCase() === s.toLowerCase())).length);
+  const detected = detectEntryStack(entry);
+  const stackPhrase = detected.techStack.length > 1
+    ? `your work with ${detected.techStack.slice(0, 2).join(" and ")}`
+    : "";
   return {
     name: entry.company || entry.domain || entry.founderHandle,
     contactName: contact?.name?.split(/\s+/)[0] ?? "",
     recipientEmail: contact?.email ?? entry.email ?? "",
-    role: entry.roleSummary || "engineering role",
+    role: entry.roleSummary || ROLE_FALLBACK,
+    roleKnown: hasNamedRole(entry),
+    stackPhrase,
     yourName: `${profile.name.first} ${profile.name.last}`.trim(),
     portfolioUrl: profile.links?.portfolio ?? "",
     githubUrl: profile.links?.github ?? "",
@@ -120,12 +141,25 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
 }
 
 const paras = (...parts: string[]): string[] => parts.filter((s) => s.trim().length > 0);
-/** Proper company name, never a raw domain or GitHub login. */
+/** A trailing label that is only a domain suffix and never part of the brand. */
+const DOMAIN_SUFFIX = /\.(com|co|net|org|in|tech|xyz|cloud|so|me|sh|to|dev)$/i;
+/** Suffixes that read as part of the brand, so they become a word rather than disappearing. */
+const SUFFIX_AS_WORD: Record<string, string> = { ai: "AI", io: "IO", app: "App" };
+
+/** Proper company name, never a raw domain or GitHub login, with acronyms kept uppercase. */
 export function cleanCompanyName(raw: string): string {
   const name = (raw ?? "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`]/g, "").trim();
   if (!name) return "the company";
-  if (name !== name.toLowerCase() && /[A-Z]/.test(name)) return name.slice(0, 60);
-  return name.split(/[\s._-]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ").slice(0, 60);
+  // A domain arrives lowercase: rebuild it, keeping every acronym uppercase. A suffix that
+  // reads as a brand word becomes that word, so sarvam.ai is "Sarvam AI", not "Sarvam".
+  const rebuilt = name.split(/[\s._-]+/).filter(Boolean)
+    .map((w) => (SUFFIX_AS_WORD[w.toLowerCase()] ? SUFFIX_AS_WORD[w.toLowerCase()]! : isAcronym(w) ? acronymDisplay(w) : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(" ");
+  const dropped = rebuilt.replace(/\s+(?:Com|Co|Net|Org|In|Tech|Xyz|Cloud|So|Me|Sh|To|Dev)$/i, "");
+  const out = (dropped.trim() || "the company").slice(0, 60);
+  // A name that already carries its own casing is trusted as written.
+  if (name !== name.toLowerCase() && /[A-Z]/.test(name) && !DOMAIN_SUFFIX.test(name)) return name.slice(0, 60);
+  return out;
 }
 
 /** Drops city/experience/urgency noise from a posting title. */
@@ -163,10 +197,10 @@ export function cleanRole(raw: string): string {
   // A real title is a short noun phrase. A sentence fragment ("Technologies is AI ML Engineers"),
   // an over-long scrape or a verb form is not a title, so it is not rendered into a subject.
   const words = role.split(/\s+/).filter(Boolean);
-  if (!ROLE_KEYWORD.test(role) || words.length > 4 || /\b(?:is|are|was|were|has|have|does|do|and)\b/i.test(role)) return "Engineering role";
+  if (!ROLE_KEYWORD.test(role) || words.length > 4 || /\b(?:is|are|was|were|has|have|does|do|and)\b/i.test(role)) return ROLE_FALLBACK;
   // Only trim a trailing partial word when the slice actually cut the role short.
   const clipped = role.length > 60 ? role.slice(0, 60).replace(/\s+\S*$/, "").trim() : role;
-  return clipped || "Engineering role";
+  return clipped || ROLE_FALLBACK;
 }
 
 /** Only a verified human display name earns a personal greeting. */
@@ -200,6 +234,8 @@ export const stripNoise = (s: string): string => (s ?? "")
 export function renderPlaybookOutreach(template: PlaybookTemplate, slots: PlaybookSlots, blanks: PlaybookBlanks): RenderedPlaybook {
   const company = cleanCompanyName(slots.name).slice(0, 28);
   const role = cleanRole(slots.role).slice(0, 32);
+  // Without a specific posting, no role template may name "the engineering role opening".
+  const roleKnown = slots.roleKnown ?? (role !== ROLE_FALLBACK);
   const greeting = greetingFor(slots.contactName, company, slots.recipientEmail);
   const tech = (s: string) => s.replace(/\bnode\.?js\b/gi, "Node.js").replace(/\btypescript\b/gi, "TypeScript")
     .replace(/\bpostgres(?:ql)?\b/gi, "PostgreSQL").replace(/\bjavascript\b/gi, "JavaScript").replace(/\bpython\b/gi, "Python")
@@ -263,21 +299,35 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
   }
 
   if (template === "referral") {
-    const subject = shortenSubject(`Quick question about ${role} at ${company}`);
+    // A grounded company detail keeps the referral genuine instead of templated.
+    const context = hook ? `your work on ${hook}` : (slots.stackPhrase ? `your work on ${slots.stackPhrase}` : "");
+    const openLine = roleKnown
+      ? `I came across the ${role} opening at ${company} and noticed that you work there.`
+      : `I noticed you work on the engineering team at ${company}${context ? ` and I've been following ${context}` : ""}.`;
+    const askLine = roleKnown
+      ? "Here's my portfolio for context: [PORTFOLIO]. If you think my profile could be a fit, would you be comfortable referring me?"
+      : "Here's my portfolio for context: [PORTFOLIO]. If your team is hiring interns or new grad engineers, would you be open to pointing me in the right direction or referring me?";
+    const subject = shortenSubject(roleKnown ? `Quick question about ${role} at ${company}` : `Quick question about engineering at ${company}`);
     const body = paras(
-      `${greeting}\nI came across the ${role} opening at ${company} and noticed that you work there.`,
+      `${greeting}\n${openLine}`,
       `My experience includes ${skill1} and ${skill2}, particularly ${skill1}. I've also built ${proof.name}, where I ${proof.contributionClause}. ${internship}`.trim(),
-      `Here's my portfolio for context: ${slots.portfolioUrl}. If you think my profile could be a fit, would you be comfortable referring me?`,
+      askLine.replace("[PORTFOLIO]", slots.portfolioUrl),
       `Thanks for your time!\n${slots.yourName}`,
     ).join("\n\n");
     return { subject, body, dmDraft: "", commentDraft: "", template };
   }
 
-  const subject = shortenSubject(`${role} at ${company} | ${skill1}`);
+  const subject = shortenSubject(roleKnown ? `${role} at ${company} | ${skill1}` : `Building at ${company} with ${skill1}`);
+  const openLine = roleKnown
+    ? `I came across the ${role} opportunity at ${company} and wanted to reach out directly.`
+    : `I came across your work at ${company} and wanted to reach out directly.`;
+  const askLine = roleKnown
+    ? "Are you still considering candidates for this position? I'd love to be considered."
+    : "Are you currently considering intern or new grad engineers? I'd love to be considered.";
   const body = paras(
-    `${greeting}\nI came across the ${role} opportunity at ${company} and wanted to reach out directly.`,
+    `${greeting}\n${openLine}`,
     `I'm a full stack developer with hands-on experience in ${skill1} and ${skill2}. I've worked on ${proof.name}, where I ${proof.contributionClause}. ${internship}`.trim(),
-    `Are you still considering candidates for this position? I'd love to be considered.`,
+    askLine,
     `Thanks,\n${slots.yourName}\nPortfolio: ${slots.portfolioUrl}\nLinkedIn: ${slots.linkedinUrl}`,
   ).join("\n\n");
   return { subject, body, dmDraft: "", commentDraft: "", template };

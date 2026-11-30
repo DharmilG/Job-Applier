@@ -82,7 +82,7 @@ const SOURCE_PRIORITY: Record<string, number> = { email_hiring: 0, funded_radar:
 const byPriority = (a: OutreachEntry, b: OutreachEntry) =>
   (SOURCE_PRIORITY[a.sourceKind] ?? 4) - (SOURCE_PRIORITY[b.sourceKind] ?? 4);
 
-export type OutreachRunOptions = { count?: number; dry?: boolean; files?: { outreach?: string; csv?: string; policy?: string; pauses?: string; mxCache?: string } };
+export type OutreachRunOptions = { count?: number; dry?: boolean; force?: boolean; files?: { outreach?: string; csv?: string; policy?: string; pauses?: string; mxCache?: string } };
 export type OutreachRunDeps = {
   now?: () => Date;
   compose?: ComposeClient | null;
@@ -255,6 +255,7 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
       await deliver({
         id: entry.id, tier, to: verification.email ?? "", subject: draft.subject, body: draft.body,
         ...(priorSent ? { inReplyTo: priorSent, references: priorSent } : {}),
+        ...(opts.force && !priorSent ? { force: true } : {}),
       }, deliverFiles, deliverDeps);
       if (tier === "tier3_send") {
         summary.sent++;

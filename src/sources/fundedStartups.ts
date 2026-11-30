@@ -246,7 +246,7 @@ export function registerBoard(board: { ats: "greenhouse" | "lever" | "ashby"; sl
 }
 
 /** Dedupes by normalized domain or company name and keeps the newest funding metadata. */
-export function upsertLead(s: Screened, domain: string | undefined, brief: ResearchBrief | undefined, contacts: PublicContact[], files: RadarFiles = {}): OutreachEntry {
+export function upsertLead(s: Screened, domain: string | undefined, brief: ResearchBrief | undefined, contacts: PublicContact[], techStack: string[] = [], files: RadarFiles = {}): OutreachEntry {
   const funding: FundingInfo = FundingInfo.parse({
     stage: s.stage, ...(s.amount ? { amount: s.amount } : {}),
     ...(s.article.publishedAt ? { announcedAt: s.article.publishedAt.slice(0, 10) } : {}),
@@ -268,6 +268,7 @@ export function upsertLead(s: Screened, domain: string | undefined, brief: Resea
       existing.sourceKind = "funded_radar";
       existing.domain = existing.domain ?? domain;
       existing.contacts = [...existing.contacts, ...contacts].filter((c, i, all) => all.findIndex((x) => x.email === c.email) === i);
+      if (techStack.length) existing.techStack = [...new Set([...(existing.techStack ?? []), ...techStack])].slice(0, 12);
       if (brief && !existing.researchBrief) existing.researchBrief = brief;
       existing.updatedAt = new Date().toISOString();
       saved = existing;
@@ -277,6 +278,7 @@ export function upsertLead(s: Screened, domain: string | undefined, brief: Resea
         id, tweetUrl: s.article.url, founderHandle: s.company, company: s.company,
         ...(domain ? { domain } : {}), sourceKind: "funded_radar", funding,
         ...(contacts.length ? { contacts } : {}), ...(brief ? { researchBrief: brief } : {}),
+        ...(techStack.length ? { techStack } : {}),
         roleSummary: `${s.stage.replace(/_/g, " ")}${s.amount ? ` · ${s.amount}` : ""}`,
         status: "new", discoveredAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       }] }).entries[0]!;
@@ -336,15 +338,17 @@ export async function runFundedRadar(opts: RadarOptions): Promise<{ articles: nu
       if (board && registerBoard(board, screened.company, opts.files?.targets)) boards++;
     }
     let contacts: PublicContact[] = [];
+    let techStack: string[] = [];
     let brief: ResearchBrief | undefined;
     if (domain && opts.enrich !== false) {
       const clock = () => opts.now ?? new Date();
       const scans = await findContacts([domain], clock);
       contacts = scans[0]?.contacts ?? [];
+      techStack = scans[0]?.techStack ?? [];
       brief = await researchCompany(domain, undefined, clock);
     }
     const before = loadOutreach(opts.files?.outreach).entries.length;
-    upsertLead(screened, domain, brief, contacts, opts.files);
+    upsertLead(screened, domain, brief, contacts, techStack, opts.files);
     const after = loadOutreach(opts.files?.outreach).entries.length;
     if (after > before) leads++;
   }

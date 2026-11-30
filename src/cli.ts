@@ -46,7 +46,7 @@ import { findContacts } from "./outreach/findContacts.js";
 import { runOutreach } from "./outreach/autoSend.js";
 import { outreachSearch, SEARCH_PACKS, type SearchPack } from "./outreach/search.js";
 import { draftPlaybook } from "./outreach/playbookDraft.js";
-import { cleanOutreach } from "./outreach/clean.js";
+import { cleanOutreachAndDiscardDrafts } from "./outreach/clean.js";
 import { XOutreachFile } from "./sources/xSchema.js";
 import { formatChecks, isReadyToRun, nextStep, runChecks } from "./doctor.js";
 import { JevClient } from "./jev/client.js";
@@ -403,7 +403,7 @@ program
   .description("Read local run analytics and inline feedback against the labeled gold set")
   .option("--json", "print the analytics as JSON")
   .option("--emails", "run the email-discovery waterfall against the local gold set")
-  .option("--drafts", "evaluate every drafted lead across the 8 hard auto-send readiness checks")
+  .option("--drafts", "evaluate every drafted lead across the 9 hard auto-send readiness checks")
   .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean }) => {
     if (o.emails) {
       const summary = await runEmailEval(loadEmailEvalSet());
@@ -427,7 +427,7 @@ program
       console.log(`  ${source}: ${row.total} leads · replied ${row.replies} (${Math.round(row.replyRate * 100)}%) · bounced ${row.bounced} (${Math.round(row.bounceRate * 100)}%)`);
     }
     console.log(a.draftEval
-      ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.ready} ready (${Math.round(a.draftEval.overallReadyRate * 100)}%) · ${a.draftEval.autoSendReady} auto-send ready (8 checks)`
+      ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.ready} ready (${Math.round(a.draftEval.overallReadyRate * 100)}%) · ${a.draftEval.autoSendReady} auto-send ready (9 checks)`
       : "Draft eval: no run yet (npx jev eval --drafts)");
   });
 
@@ -774,9 +774,10 @@ program
   .option("--followup", "with draft: write a short follow-up instead of the first email")
   .option("--dry", "with run: prepare drafts without sending")
   .option("--count <n>", "with run: process at most n leads", int)
+  .option("--force", "with run: replace an existing draft instead of holding the lead")
   .option("--json", "print the summary as JSON")
   .option("--pack <pack>", "with search: all | email_hiring | funded | local")
-  .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean; pack?: string }) => {
+  .action(async (action: string, args: string[], o: { followup?: boolean; dry?: boolean; count?: number; json?: boolean; pack?: string; force?: boolean }) => {
     if (action === "search") {
       const requested = (o.pack ?? args[0] ?? "all") as SearchPack;
       const pack = SEARCH_PACKS.includes(requested) ? requested : "all";
@@ -793,7 +794,7 @@ program
       return console.log(`Auto: ${summary.sent} sent, ${summary.held.length} held, ${summary.paused ?? "no pause"}.`);
     }
     if (action === "run") {
-      const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}) });
+      const summary = await runOutreach({ ...(o.dry ? { dry: true } : {}), ...(o.count !== undefined ? { count: o.count } : {}), ...(o.force ? { force: true } : {}) });
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
       console.log(`${summary.mode}${summary.autoSendEnabled ? " (auto-send on)" : " (draft only)"}: ${summary.considered} considered, ${summary.drafted} drafted, ${summary.sent} sent, ${summary.held.length} held.`);
       for (const h of summary.held) console.log(`  held ${h.id}: ${h.reason}`);
@@ -801,9 +802,10 @@ program
       return;
     }
     if (action === "clean") {
-      const s = cleanOutreach();
+      // Broken and blocked leads have their stale Gmail drafts deleted by id, never by listing.
+      const s = await cleanOutreachAndDiscardDrafts();
       if (o.json) return console.log(JSON.stringify(s, null, 2));
-      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.garbledRemoved} garbled names · ${s.megaCapRemoved} mega-cap · ${s.trainingRemoved} training institutes · ${s.brokenDraftsCleared} broken drafts · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
+      return console.log(`Outreach clean: ${s.before} → ${s.after} leads · ${s.duplicatesRemoved} duplicates · ${s.roundupsRemoved} roundups · ${s.garbledRemoved} garbled names · ${s.megaCapRemoved} mega-cap · ${s.trainingRemoved} training institutes · ${s.brokenDraftsCleared} broken drafts · ${s.discardedDraftIds.length} stale Gmail drafts deleted · ${s.slugsFixed} LinkedIn slugs · ${s.migrated} re-tagged · ${s.junkEmailsRemoved} junk emails · ${s.botsRemoved} bots.`);
     }
     if (action === "list") {
       const leads = loadOutreach().entries;

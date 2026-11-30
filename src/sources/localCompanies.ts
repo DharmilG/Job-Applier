@@ -41,10 +41,12 @@ export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPac
     // A training institute or coaching academy is not an employer, so it is never added.
     if (isTrainingInstitute(domain, result.title, result.snippet, result.url)) continue;
     let contacts: OutreachEntry["contacts"] = [];
+    let techStack: string[] = [];
     let brief: ResearchBrief | undefined;
     if (opts.enrich !== false) {
       const scans = await findContacts([domain], clock);
       contacts = scans[0]?.contacts ?? [];
+      techStack = scans[0]?.techStack ?? [];
       brief = await researchCompany(domain, undefined, clock);
     }
     const id = `local:${createHash("sha1").update(domain).digest("hex").slice(0, 12)}`;
@@ -54,7 +56,7 @@ export async function runLocalPack(opts: LocalOptions): Promise<{ pack: LocalPac
         if (list.entries.some((e) => e.domain && normalizeDomain(e.domain) === domain)) return list.entries;
         const entry: OutreachEntry = XOutreachFile.parse({ version: 1, entries: [{
           id, tweetUrl: result.url, founderHandle: domain.split(".")[0] ?? domain, company: domain.split(".")[0] ?? domain,
-          domain, sourceKind: "local_company", contacts, ...(brief ? { researchBrief: brief } : {}),
+          domain, sourceKind: "local_company", contacts, techStack, ...(brief ? { researchBrief: brief } : {}),
           roleSummary: result.title.slice(0, 300), status: "new", discoveredAt: clock().toISOString(), updatedAt: clock().toISOString(),
         }] }).entries[0]!;
         list.entries.push(entry);

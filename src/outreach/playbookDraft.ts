@@ -4,6 +4,7 @@ import type { EmailDraft, OutreachEntry, PublicContact } from "../sources/xSchem
 import type { Policy } from "../run/policy.js";
 import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutcome } from "../writer/harness.js";
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
+import { detectEntryStack, pickDynamicStackAndProject } from "./techStack.js";
 import { researchCompany } from "./research.js";
 import { mutateOutreach } from "../sources/xDiscover.js";
 import { stripNoise } from "./playbook.js";
@@ -50,6 +51,9 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   const template = pickOutreachTemplate(target, contact);
   const slots = deterministicSlots(target, profile, contact);
   const verified = verifiedProjectNames(profile);
+  // The stack and project are resolved in code from public evidence, never by the writer.
+  const choice = pickDynamicStackAndProject(target, profile);
+  const detected = detectEntryStack(target);
   // Exact tech per project, so the model cannot attach an unverified tool to a project.
   const postSnippet = [target.roleSummary, target.dmMethod, target.replySnippet].filter(Boolean).join(" | ").slice(0, 400);
   if (!target.researchBrief && !target.funding && !postSnippet) {
@@ -58,6 +62,8 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   const state = {
     company: slots.name,
     role: slots.role,
+    roleKnown: slots.roleKnown,
+    detectedTechStack: detected.techStack,
     productFacts: target.researchBrief ? { summary: target.researchBrief.companySummary, product: target.researchBrief.productNotes, stack: target.researchBrief.stackHints } : null,
     funding: target.funding ? { stage: target.funding.stage, amount: target.funding.amount } : null,
     verifiedSnippet: postSnippet,
@@ -81,22 +87,35 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     example: {
       companyName: state.company,
       roleTitle: "Backend Engineer",
-      projectId: slots.proofs[0]?.id ?? "",
-      skillPair: slots.verifiedSkills.slice(0, 2),
+      projectId: choice.projectId,
+      skillPair: choice.skillPair,
       companyHook: "a practical developer platform for small engineering teams",
       followupReason: "the role matches my backend work",
       dmBlanks: { hookLine: "Hi, I saw your hiring post.", skillLine: "I build backend services with Node.js." },
       commentDraft: "",
     },
     rules: [
-      "projectId MUST be copied exactly from companyFacts.availableProofIds.",
-      "skillPair MUST contain two skills from companyFacts.verifiedSkills.",
+      "projectId and skillPair are resolved for you in code from companyFacts.detectedTechStack; do not change them.",
       "companyName and roleTitle are clean words only: no URLs, no '#', no '{' '}', no '...', no 'as a', no trailing city name.",
+      "Keep acronyms such as AI, ML, SaaS, ERP and API uppercase exactly as written.",
+      "companyHook must describe the company from companyFacts only, never a Wikipedia definition.",
       "Never invent a project, tool, metric, employer or company fact.",
       "No em-dashes, no greetings, no sign-offs, no markdown fences in any value.",
     ],
     companyFacts: state,
   });
+
+  // Record the detected public stack on the lead so the eval and future runs agree.
+  if (detected.techStack.length) {
+    mutateOutreach((list) => {
+      const found = list.entries.find((e) => e.id === target.id);
+      if (found && (found.techStack ?? []).join() !== detected.techStack.join()) {
+        found.techStack = detected.techStack;
+        found.updatedAt = (opts.now ?? (() => new Date()))().toISOString();
+      }
+      return list.entries;
+    }, opts.outreachFile);
+  }
 
   const outcome = await writeWithFallback({
     prompt,
@@ -125,7 +144,9 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   }
   // An unverifiable project or skill is replaced deterministically by the best stack match:
   // nothing is invented and no blank is ever left empty.
-  const canonical: PlaybookBlanks = blanks;
+  // The stack and project are resolved in code from public evidence, never by the writer:
+  // an unverifiable or contradictory pair is replaced deterministically.
+  const canonical: PlaybookBlanks = { ...blanks, projectId: choice.projectId, skillPair: choice.skillPair as [string, string] };
   const rendered = renderPlaybookOutreach(template, slots, canonical);
   // A template with a blank it cannot fill honestly is held, never rendered half-written.
   if (rendered.incomplete) {
@@ -139,7 +160,7 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     approved: false,
     templateUsed: template,
     writerUsed: outcome.provider,
-    selectedProject: slots.proofs.find((p) => p.id === canonical.projectId)?.name ?? slots.proofs[0]?.name ?? "",
+    selectedProject: choice.proof?.name ?? slots.proofs[0]?.name ?? "",
     dmDraft: rendered.dmDraft,
     commentDraft: rendered.commentDraft,
   };

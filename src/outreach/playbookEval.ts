@@ -5,6 +5,7 @@ import type { Profile } from "../profile/schema.js";
 import type { EmailDraft, OutreachEntry } from "../sources/xSchema.js";
 import { verifiedProjectNames } from "./playbook.js";
 import { isTrainingInstitute } from "./recipientGuard.js";
+import { detectEntryStack } from "./techStack.js";
 
 export const BANNED_PHRASES = [
   "hello sir", "respected sir", "respected ma'am", "esteemed organization", "esteemed organisation",
@@ -49,6 +50,62 @@ export const TEMPLATE_VOCABULARY = [
 /** Placeholder URLs must never reach a real Gmail draft or send. */
 export function hasPlaceholderUrl(text: string): boolean {
   return /https?:\/\/\S*(?:\.invalid|\.example|example\.com|localhost|127\.0\.0\.1)\b|\[(?:link|portfolio|github|linkedin|url)\]/i.test(text);
+}
+
+/** Acronyms a company name must never lowercase. Mirrors techStack.ACRONYMS. */
+const MANGLED_ACRONYM = /\b(Ai|Ml|Saas|Erp|Api|Ui|Ux|Iot|Sql|Aws|Sdk|Cli|Llm|Nlp|Gpu|Cpu|Labs It|It Jobs)\b/;
+
+/** Placeholder role phrases that must never appear in a real subject or body. */
+const PLACEHOLDER_ROLE_PHRASES = [
+  "the engineering role opening",
+  "about engineering role at",
+  "the engineering role opportunity",
+  "the engineering role at",
+];
+
+/**
+ * Check #9: the emphasised language agrees with the company's public stack and with the chosen
+ * project, acronyms are uppercase, and no placeholder role phrase is rendered.
+ *
+ * The stack is read through the same detection the chooser uses, so an empty stored array
+ * (a lead drafted before its stack was recorded) is not mistaken for an unknown company.
+ */
+export function stackAndCasingProblems(
+  draft: Pick<EmailDraft, "subject" | "body" | "kind" | "selectedProject">,
+  profile: Profile,
+  entry?: OutreachEntry,
+  detected?: { skillPair?: string[]; projectId?: string },
+): string[] {
+  const problems: string[] = [];
+  const text = `${draft.subject}\n${draft.body}`;
+  for (const phrase of PLACEHOLDER_ROLE_PHRASES) if (text.toLowerCase().includes(phrase)) problems.push(`placeholder role phrase: ${phrase}`);
+  const mangled = text.match(MANGLED_ACRONYM);
+  if (mangled) problems.push(`mangled acronym: ${mangled[0]}`);
+
+  const pair = detected?.skillPair ?? [];
+  const primary = (pair[0] ?? "").trim();
+  const detectedStack = entry ? detectEntryStack(entry).techStack : [];
+  const pythonFirst = entry ? detectEntryStack(entry).pythonFirst : false;
+  if (primary) {
+    const known = detectedStack.length > 0 || pythonFirst;
+    if (known && !pythonFirst && !detectedStack.some((s) => s.toLowerCase() === primary.toLowerCase())) {
+      problems.push(`skill pair ${primary} is not in the detected stack ${detectedStack.join("/")}`);
+    }
+    if (!known && primary !== "TypeScript") problems.push(`unknown stack must default to TypeScript, not ${primary}`);
+    if (pythonFirst && primary !== "Python") problems.push(`a Python-first company must lead with Python, not ${primary}`);
+  }
+
+  const selected = draft.selectedProject ?? "";
+  if (selected && primary) {
+    const proof = [...(profile.projectProofs ?? [])].find((p) => p.name === selected);
+    if (proof && proof.stack.length) {
+      // The project's own verified stack must contain the language the draft emphasises.
+      if (!proof.stack.some((s) => s.toLowerCase() === primary.toLowerCase())) {
+        problems.push(`project ${selected} does not match the emphasised language ${primary}`);
+      }
+    }
+  }
+  return problems;
 }
 
 /** Target-owned names and facts may be quoted in a draft; they are not candidate claims. */

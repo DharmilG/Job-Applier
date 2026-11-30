@@ -36,8 +36,8 @@ describe("article dedupe", () => {
     const csv = path.join(dir, "outreach.csv");
     const article = { title: "Former Alibaba exec's Everful raises $48.5M", url: "https://techcrunch.com/2026/11/19/everful-raises/", publishedAt: "2026-11-19T00:00:00Z", html: "", source: "techcrunch-startups" };
     const base: Screened = { article, company: "Everful", stage: "series_b", amount: "$48.5M", investors: [], isSoftware: 0.9, hiringFit: 0.8 };
-    upsertLead(base, undefined, undefined, [], { outreach, csv });
-    upsertLead({ ...base, company: "Former Alibaba Everful" }, undefined, undefined, [], { outreach, csv });
+    upsertLead(base, undefined, undefined, [], [], { outreach, csv });
+    upsertLead({ ...base, company: "Former Alibaba Everful" }, undefined, undefined, [], [], { outreach, csv });
     expect(loadOutreach(outreach).entries).toHaveLength(1);
   });
 });

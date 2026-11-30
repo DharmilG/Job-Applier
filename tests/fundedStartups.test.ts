@@ -117,8 +117,8 @@ describe("ATS probe and target seeding", () => {
 describe("outreach deduplication and truth gate", () => {
   it("merges two feeds covering the same round into one lead", () => {
     const f = files();
-    upsertLead(screened("Flowkit", "$12 Mn", "2026-11-28T10:00:00Z"), "flowkit.ai", undefined, [], f);
-    upsertLead(screened("Flowkit", "$20 Mn", "2026-11-29T10:00:00Z"), "flowkit.ai", undefined, [], f);
+    upsertLead(screened("Flowkit", "$12 Mn", "2026-11-28T10:00:00Z"), "flowkit.ai", undefined, [], [], f);
+    upsertLead(screened("Flowkit", "$20 Mn", "2026-11-29T10:00:00Z"), "flowkit.ai", undefined, [], [], f);
     const leads = loadOutreach(f.outreach).entries;
     expect(leads).toHaveLength(1);
     expect(leads[0]?.funding?.amount).toBe("$20 Mn");

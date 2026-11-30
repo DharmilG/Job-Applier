@@ -132,6 +132,8 @@ export const OutreachEntry = z.object({
   people: z.array(PublicPerson).default([]),
   atsLinks: z.array(z.string()).default([]),
   researchBrief: ResearchBrief.optional(),
+  /** Public tech stack, ordered by confidence: JD text, GitHub repo languages, careers keywords. */
+  techStack: z.array(z.string().max(40)).max(12).optional(),
   resumeVariant: z.enum(["default", "go"]).default("default"),
   draft: EmailDraft.optional(),
   followUps: z.array(FollowUpRecord).default([]),
