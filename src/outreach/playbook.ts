@@ -96,12 +96,17 @@ export function verifiedCompanyHook(entry: OutreachEntry): string {
       const words = sentence.split(" ").filter(Boolean);
       const signalAt = words.findIndex((w) => PRODUCT_SIGNAL.test(w));
       if (signalAt < 0) continue;
-      // Walk back to the first capitalised word that is not navigation furniture, so the phrase
-      // starts on the subject rather than in the middle of a sentence.
-      let start = Math.max(0, signalAt - 6);
-      for (let i = signalAt - 1; i >= Math.max(0, signalAt - 6); i--) {
+      // Walk back to the furthest capitalised word that is not navigation furniture, so the
+      // phrase starts on its subject rather than in the middle of a sentence. A two-word
+      // phrase is rejected in favour of the fuller one further back.
+      const floor = Math.max(0, signalAt - 6);
+      let start = floor;
+      for (let i = floor; i < signalAt; i++) {
         const w = words[i]!.replace(/[^A-Za-z']/g, "");
-        if (w && /^[A-Z]/.test(w) && !NOT_A_START.has(w.toLowerCase())) { start = i; break; }
+        if (!w || !/^[A-Z]/.test(w) || NOT_A_START.has(w.toLowerCase())) continue;
+        if (signalAt + 1 - i < 3) continue;
+        start = i;
+        break;
       }
       let phrase = words.slice(start, signalAt + 1).join(" ")
         .replace(/^[\s,.:;*+-]+/, "")
