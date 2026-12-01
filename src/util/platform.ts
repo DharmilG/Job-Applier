@@ -58,6 +58,16 @@ function cmdQuoted(arg: string): string {
   return `"${arg.replace(/(\\+)$/, "$1$1")}"`;
 }
 
+/**
+ * The same quoting, for a text argument that must reach a CLI: a JSON prompt or a model id.
+ * A `%` is left alone because `cmd` only expands one inside a batch file, and a `"` is doubled
+ * the way `cmd /s /c` expects so the argument arrives whole rather than splitting the line.
+ */
+export function cmdArgQuoted(arg: string): string {
+  const escaped = arg.replace(/"/g, '""').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
 export type SpawnPlan = { file: string; args: string[]; verbatim: boolean };
 
 /**

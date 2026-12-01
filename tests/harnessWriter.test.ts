@@ -20,10 +20,13 @@ function deps(over: { failFor?: string; reply?: string; badFirst?: boolean; auth
     calls,
     exec: async (cmd, args, opts) => {
       calls.push(`${cmd}|${args.join(" ")}|cwd=${opts.cwd}`);
-      if (over.failFor && cmd === over.failFor) throw new Error("429 quota exceeded");
+      // The provider is named in the argv, so a failure targets that provider's model line.
+      const line = `${cmd} ${args.join(" ")}`;
+      const isProvider = (id: string) => line.includes(`--model ${id}/`) || cmd === id || line.includes(`${id}.cmd`);
+      if (over.failFor && isProvider(over.failFor)) throw new Error("429 quota exceeded");
       if (over.badFirst && calls.length === 1) return "here is my answer, not json";
-      if (over.authFor && cmd === over.authFor) return "not logged in; run codex login";
-      if (cmd === "codex") return JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '```json\n{"answer":"hello world"}\n```' } });
+      if (over.authFor && isProvider(over.authFor)) return "not logged in; run codex login";
+      if (line.includes("codex")) return JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '```json\n{"answer":"hello world"}\n```' } });
       return over.reply ?? '```json\n{"answer":"hello world"}\n```';
     },
   };
@@ -37,15 +40,15 @@ describe("writer harness", () => {
     expect(selectExecutable(["C:/npm/agy"])).toBeNull();
   });
 
-  it("launches Windows .ps1 and .cmd shims without shell:true", () => {
-    const ps = launchCommand("C:/tools/freebuff.ps1", ["--cwd", "sandbox"]);
+  it("quotes every argument of a Windows .cmd line so a JSON prompt arrives whole", () => {
+    const ps = launchCommand("C:/tools/agy.ps1", ["--cwd", "sandbox"]);
     expect(ps.cmd).toBe("powershell.exe");
-    expect(ps.args).toEqual(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/tools/freebuff.ps1", "--cwd", "sandbox"]);
-    const bat = launchCommand("C:/tools/agy.cmd", ["-p"]);
+    expect(ps.args).toEqual(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/tools/agy.ps1", "--cwd", "sandbox"]);
+    const bat = launchCommand("C:/tools/agy.cmd", ["-p=Return JSON {\"ok\":true}"]);
     expect(bat.cmd).toBe("cmd.exe");
-    expect(bat.args).toEqual(["/d", "/s", "/c", "C:/tools/agy.cmd -p"]);
+    expect(bat.args).toEqual(["/d", "/s", "/c", "\"C:/tools/agy.cmd\" \"-p=Return JSON {\"\"ok\"\":true}\""]);
     expect(launchCommand("C:/tools/agy.exe", ["-p"])).toEqual({ cmd: "C:/tools/agy.exe", args: ["-p"] });
-    expect(isSpawnable("C:/tools/freebuff.ps1")).toBe(true);
+    expect(isSpawnable("C:/tools/agy.ps1")).toBe(true);
     expect(isSpawnable(null)).toBe(false);
   });
 
@@ -109,7 +112,9 @@ describe("writer harness", () => {
   it("fails over cleanly when Codex reports it is unauthenticated", async () => {
     const cooldowns = new Map<string, number>();
     const d = deps({ authFor: "codex", cooldowns });
-    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
+    // Codex leads this chain on purpose, so its failure is what fails over.
+    const p = base ? { ...base, writerChain: ["codex", "opencode"] as Array<"codex" | "opencode"> } : undefined;
+    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
     expect(out.ok).toBe(true);
     if (out.ok) expect(out.provider).toBe("opencode");
     expect(cooldowns.has("codex")).toBe(true);
@@ -119,7 +124,8 @@ describe("writer harness", () => {
     const d = deps();
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("codex");
+    // OpenCode leads the shipped chain, so one call is all it takes.
+    if (out.ok) expect(out.provider).toBe("opencode");
     expect(d.calls).toHaveLength(1);
   });
 
@@ -135,7 +141,8 @@ describe("writer harness", () => {
   it("fails over on quota errors and cools the failing provider down", async () => {
     const cooldowns = new Map<string, number>();
     const d = deps({ failFor: "codex", cooldowns });
-    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
+    const p = base ? { ...base, writerChain: ["codex", "opencode"] as Array<"codex" | "opencode"> } : undefined;
+    const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
     expect(out.ok).toBe(true);
     if (out.ok) expect(out.provider).toBe("opencode");
     expect(cooldowns.has("codex")).toBe(true);

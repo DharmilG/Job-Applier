@@ -164,14 +164,14 @@ export const defaultResearchCall = async (
  * Probes every configured writer model with a one-line JSON check in the writer sandbox and
  * reports what each one actually did. This is what `npx jev writer check` prints.
  */
-export async function checkWriterTargets(opts: { now?: () => Date } = {}): Promise<{
+export async function checkWriterTargets(): Promise<{
   model: string; provider: string; exit: number; ms: number; webSearch: boolean; status: string;
 }[]> {
   const policy = loadPolicy() ?? undefined;
-  const cooldowns = new Map<string, number>();
   const out: { model: string; provider: string; exit: number; ms: number; webSearch: boolean; status: string }[] = [];
   for (const target of probeTargets(policy)) {
-    const label = `${target.provider}/${target.model}`;
+    // The printed label is provider/model; `model` holds the bare model id.
+    const label = target.model;
     const started = Date.now();
     let exit = 0;
     let status = "ok";
@@ -196,10 +196,8 @@ export async function checkWriterTargets(opts: { now?: () => Date } = {}): Promi
       exit = 1;
       status = String(err instanceof Error ? err.message : err).slice(0, 120);
     }
-    void cooldowns;
     out.push({ model: label, provider: target.provider, exit, ms: Date.now() - started, webSearch: true, status });
   }
-  void opts;
   return out;
 }
 

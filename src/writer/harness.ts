@@ -9,6 +9,7 @@ import { mkdirSync } from "node:fs";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, OPENCODE_MODELS_DEFAULT, childEnv } from "../config.js";
+import { cmdArgQuoted } from "../util/platform.js";
 import type { Policy } from "../run/policy.js";
 import { runWriter } from "../answers/resolve.js";
 
@@ -114,10 +115,16 @@ export function providerCommand(
   }
 }
 
-/** Converts a resolved PATH entry into an argv the harness can actually spawn. */
+/**
+ * Converts a resolved PATH entry into an argv the harness can actually spawn. Every argument of
+ * a `.cmd` line is quoted individually, so a JSON prompt or a model id with spaces and quotes
+ * arrives whole instead of splitting the command line.
+ */
 export function launchCommand(resolved: string, args: string[]): { cmd: string; args: string[] } {
   if (/\.ps1$/i.test(resolved)) return { cmd: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolved, ...args] };
-  if (/\.(cmd|bat)$/i.test(resolved)) return { cmd: "cmd.exe", args: ["/d", "/s", "/c", [resolved, ...args].join(" ")] };
+  if (/\.(cmd|bat)$/i.test(resolved)) {
+    return { cmd: "cmd.exe", args: ["/d", "/s", "/c", [resolved, ...args].map(cmdArgQuoted).join(" ")] };
+  }
   return { cmd: resolved, args };
 }
 
