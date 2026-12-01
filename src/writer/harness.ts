@@ -4,12 +4,11 @@
  * slow, failing or rate-limited is cooled down and the next enabled provider is tried. The chain
  * always ends at "human", which holds the lead rather than aborting the batch.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, OPENCODE_MODELS_DEFAULT, childEnv } from "../config.js";
-import { cmdArgQuoted } from "../util/platform.js";
 import type { Policy } from "../run/policy.js";
 import { runWriter } from "../answers/resolve.js";
 
@@ -37,7 +36,7 @@ export type WriterOutcome =
 export type WriterDeps = {
   now?: () => Date;
   /** Injected for offline tests. Returns stdout; non-zero/quota errors throw. */
-  exec?: (cmd: string, args: string[], opts: { cwd: string; timeoutMs: number; stdin?: string | undefined }) => Promise<string>;
+  exec?: (cmd: string, args: string[], opts: { cwd: string; timeoutMs: number; stdin?: string | undefined; verbatim?: boolean | undefined }) => Promise<string>;
   which?: (cmd: string) => Promise<string | null>;
   localWrite?: (prompt: string, system: string) => Promise<string>;
   cooldowns?: Map<string, number>;
@@ -116,16 +115,21 @@ export function providerCommand(
 }
 
 /**
- * Converts a resolved PATH entry into an argv the harness can actually spawn. Every argument of
- * a `.cmd` line is quoted individually, so a JSON prompt or a model id with spaces and quotes
- * arrives whole instead of splitting the command line.
+ * Converts a resolved PATH entry into an argv the harness can actually spawn. On Windows a
+ * `.cmd` shim needs `cmd /d /s /c` with the whole line inside one quote pair, the program path
+ * quoted inside it with forward slashes, and every `"` in an argument doubled. That is the only
+ * form that hands a prompt containing quotes to the program intact: backslashes beside a quote
+ * are eaten by the verbatim quoting rules, so the path is written with forward slashes. The
+ * caller must pass `windowsVerbatimArguments` so Node does not quote the line a second time.
  */
-export function launchCommand(resolved: string, args: string[]): { cmd: string; args: string[] } {
-  if (/\.ps1$/i.test(resolved)) return { cmd: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolved, ...args] };
+export function launchCommand(resolved: string, args: string[]): { cmd: string; args: string[]; verbatim: boolean } {
+  if (/\.ps1$/i.test(resolved)) return { cmd: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolved, ...args], verbatim: false };
   if (/\.(cmd|bat)$/i.test(resolved)) {
-    return { cmd: "cmd.exe", args: ["/d", "/s", "/c", [resolved, ...args].map(cmdArgQuoted).join(" ")] };
+    const program = resolved.replace(/\\/g, "/");
+    const line = [`"${program}"`, ...args.map((a) => a.replace(/"/g, '""'))].join(" ");
+    return { cmd: "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
   }
-  return { cmd: resolved, args };
+  return { cmd: resolved, args, verbatim: false };
 }
 
 /** True when the resolved target has an extension the harness knows how to launch. */
@@ -164,17 +168,39 @@ export const defaultWhich = async (cmd: string): Promise<string | null> => {
 /** agy needs longer for a full playbook prompt; the other CLIs stay at the default. */
 export const providerTimeout = (id: WriterProviderId): number => id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs;
 
-export const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
-  try {
-    // childEnv keeps secrets out but preserves Windows/Unix home paths a CLI needs for its login cache.
-    const { stdout } = await run(cmd, args, { cwd: opts.cwd, env: childEnv(), timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
-    return stdout;
-  } catch (err) {
-    const e = err as { stderr?: string; stdout?: string; message?: string };
-    const detail = String(e.stderr ?? e.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 3);
-    throw new Error(detail ? `${e.message ?? "CLI failed"} :: ${detail.slice(0, 160)}` : e.message ?? "CLI failed");
-  }
-};
+/**
+ * Runs one provider command. `opts.verbatim` is set for a `cmd /s /c` line, whose argument is
+ * already quoted exactly as the program must receive it, so Node must not quote it again;
+ * `execFile` ignores that flag, so the call is made with `spawn`, which honours it.
+ */
+export const defaultExec: NonNullable<WriterDeps["exec"]> = (cmd, args, opts) =>
+  new Promise<string>((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      stdio: ["pipe", "pipe", "pipe"], cwd: opts.cwd, env: childEnv(), windowsHide: true,
+      windowsVerbatimArguments: opts.verbatim === true,
+    });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      // Behind `cmd /c` the command is a grandchild, which ending cmd alone would leave running.
+      if (opts.verbatim && child.pid) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", env: childEnv(), windowsHide: true }).on("error", () => undefined);
+      child.kill("SIGKILL");
+      reject(new Error(`the writer did not answer in ${Math.round(opts.timeoutMs / 1000)}s`));
+    }, opts.timeoutMs);
+    if (opts.stdin) child.stdin.end(opts.stdin);
+    else child.stdin.end();
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`${e.message} :: ${err.slice(0, 160)}`)); });
+    child.on("close", () => {
+      clearTimeout(timer);
+      // A CLI that exits non-zero prints why on stderr; that is the reason a reader needs.
+      const detail = err.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 3);
+      if (detail && detail.length > 0 && !out.trim()) reject(new Error(`Command failed: ${detail.slice(0, 160)}`));
+      else if (detail) resolve(`${out}\n${err}`.trim());
+      else resolve(out);
+    });
+  });
 
 const gate = (p: Policy | undefined, id: WriterProviderId): boolean =>
   p ? (p.writerProviders[id] ?? WRITER_PROVIDERS_DEFAULT[id]) : WRITER_PROVIDERS_DEFAULT[id];
@@ -208,8 +234,11 @@ export function probeTargets(policy: Policy | undefined): { provider: WriterProv
   for (const id of chainOf(policy)) {
     if (id === "human") continue;
     if (id === "local") { out.push({ provider: id, model: WRITER_MODELS_DEFAULT.local ?? "kev-4b" }); continue; }
-    for (const model of id === "opencode" ? opencodeModelsOf(policy) : [singleModelOf(policy, id)]) {
-      if (model) out.push({ provider: id, model });
+    // Codex may legitimately have no model at all: an empty name means the account default,
+    // which is exactly the behaviour that survives a provider-side rename.
+    const models = id === "opencode" ? opencodeModelsOf(policy) : [singleModelOf(policy, id)];
+    for (const model of models) {
+      if (model || id === "codex") out.push({ provider: id, model });
     }
   }
   return out;
@@ -287,7 +316,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
       const launch = launchCommand(found, command.args);
       try {
         mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-        const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin });
+        const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin, verbatim: launch.verbatim });
         if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
         const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
         const value = call.schema.parse(parseJsonLoose(raw));

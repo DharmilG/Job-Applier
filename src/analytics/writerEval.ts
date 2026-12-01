@@ -170,8 +170,8 @@ export async function checkWriterTargets(): Promise<{
   const policy = loadPolicy() ?? undefined;
   const out: { model: string; provider: string; exit: number; ms: number; webSearch: boolean; status: string }[] = [];
   for (const target of probeTargets(policy)) {
-    // The printed label is provider/model; `model` holds the bare model id.
-    const label = target.model;
+    // The label a person reads is provider/model; an empty model means the account default.
+    const label = target.model ? `${target.provider}/${target.model}` : `${target.provider}/(account default)`;
     const started = Date.now();
     let exit = 0;
     let status = "ok";
@@ -184,7 +184,7 @@ export async function checkWriterTargets(): Promise<{
         else {
           const launch = launchCommand(found, command.args);
           mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-          const stdout = await defaultExec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(target.provider) });
+          const stdout = await defaultExec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(target.provider), verbatim: launch.verbatim });
           if (AUTH_PATTERN.test(stdout)) { status = "authentication error"; exit = 1; }
           else if (QUOTA_PATTERN.test(stdout)) { status = "quota or rate limit"; exit = 1; }
           else {

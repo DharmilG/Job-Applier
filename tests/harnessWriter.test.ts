@@ -40,14 +40,20 @@ describe("writer harness", () => {
     expect(selectExecutable(["C:/npm/agy"])).toBeNull();
   });
 
-  it("quotes every argument of a Windows .cmd line so a JSON prompt arrives whole", () => {
+  it("builds the one Windows .cmd line form that hands a quoted prompt to the program", () => {
     const ps = launchCommand("C:/tools/agy.ps1", ["--cwd", "sandbox"]);
     expect(ps.cmd).toBe("powershell.exe");
     expect(ps.args).toEqual(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/tools/agy.ps1", "--cwd", "sandbox"]);
+    // One outer quote pair, the program path quoted inside it with forward slashes, every
+    // double quote in an argument doubled. Verified against the real agy and opencode shims.
     const bat = launchCommand("C:/tools/agy.cmd", ["-p=Return JSON {\"ok\":true}"]);
     expect(bat.cmd).toBe("cmd.exe");
-    expect(bat.args).toEqual(["/d", "/s", "/c", "\"C:/tools/agy.cmd\" \"-p=Return JSON {\"\"ok\"\":true}\""]);
-    expect(launchCommand("C:/tools/agy.exe", ["-p"])).toEqual({ cmd: "C:/tools/agy.exe", args: ["-p"] });
+    expect(bat.verbatim).toBe(true);
+    // One outer pair around: quoted program path with forward slashes, then bare args with
+// every double quote doubled.
+    const expectedLine = "\"" + "\"C:/tools/agy.cmd\"" + " " + "-p=Return JSON {\"\"ok\"\":true}" + "\"";
+    expect(bat.args).toEqual(["/d", "/s", "/c", expectedLine]);
+    expect(launchCommand("C:/tools/agy.exe", ["-p"])).toEqual({ cmd: "C:/tools/agy.exe", args: ["-p"], verbatim: false });
     expect(isSpawnable("C:/tools/agy.ps1")).toBe(true);
     expect(isSpawnable(null)).toBe(false);
   });

@@ -85,14 +85,16 @@ describe("the OpenCode model cascade", () => {
     expect(models.indexOf("nvidia/stepfun-ai/step-5-preview")).toBeGreaterThan(models.indexOf("opencode/deepseek-v4.1-flash-free"));
   });
 
-  it("probes each OpenCode model and every enabled researcher", () => {
+  it("probes each OpenCode model plus codex (account default) and antigravity", () => {
     // The shipped default chain is the full provider list; a policy may narrow it.
     const defaults = probeTargets(undefined);
     expect(defaults.map((t) => t.model)).toEqual([
       "opencode/beam-free", "opencode/deepseek-v4.1-flash-free",
       "nvidia/stepfun-ai/step-5-preview", "opencode/hy4-flash-free",
-      "gpt-6-luna-or-empty", "gemini-4-hydrogen-low", "kev-4b",
-    ].map((m) => m === "gpt-6-luna-or-empty" ? "" : m).filter(Boolean) as string[]);
+      // An empty Codex model means the account default, which is the point.
+      "", "gemini-4-hydrogen-low", "kev-4b",
+    ]);
+    expect(defaults.filter((t) => t.provider === "codex")).toEqual([{ provider: "codex", model: "" }]);
     const policy = loadPolicy();
     if (policy) {
       const live = probeTargets(policy);
