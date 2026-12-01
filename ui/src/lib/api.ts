@@ -1,5 +1,13 @@
 /** The dashboard's own JSON API. Every shape here mirrors a server response; nothing is hardcoded. */
 
+/** The shipped OpenCode cascade, mirroring src/config.ts. The server sends the live list. */
+export const OPENCODE_MODELS_DEFAULT = [
+  "opencode/beam-free",
+  "opencode/deepseek-v4.1-flash-free",
+  "nvidia/stepfun-ai/step-5-preview",
+  "opencode/hy4-flash-free",
+];
+
 export type EngineJob = { id: string; command: string; state: "running" | "done" | "failed"; startedAt: string; endedAt?: string; result?: unknown; error?: string };
 export type Preset = { perWindow: number; windowMs: number; perBoardPerDay: number; perEmployerPerDay: number; perEmployerWindowDays: number; warning: string };
 export type Mode = "manual" | "auto" | "hands_free";
@@ -61,6 +69,8 @@ export type Policy = {
   writerChain?: string[];
   writerProviders?: Record<string, boolean>;
   writerModels?: Record<string, string>;
+  opencodeModels?: string[];
+  opencodeDisabled?: string[];
   followupWaitBusinessDays?: number;
   maxFollowUps?: number;
   [key: string]: unknown;
@@ -121,6 +131,24 @@ export type Analytics = {
     at: string; evaluated: number; manualDraftReady: number; autoSendReady: number; passRate: Record<string, number>; overallReadyRate: number;
     details: { id: string; checks: Record<string, boolean>; failures: string[] }[];
   } | null;
+  /** The per-model writer benchmark from `npx jev eval --writers`. */
+  writerEval: {
+    at: string; models: WriterBenchmark[]; samples: { id: string; company: string; drafts: { model: string; subject: string; body: string; evalTag: string }[] }[];
+  } | null;
+};
+
+export type WriterBenchmark = {
+  model: string;
+  provider: string;
+  drafts: number;
+  passRate: number;
+  autoSendReady: number;
+  avgPersonalization: number;
+  avgStack: number;
+  avgSpam: number;
+  avgProfessional: number;
+  p50LatencyMs: number;
+  research?: { companyFound: boolean; recipientNameFound: boolean; techStackFound: boolean; citedUrls: number; latencyMs: number };
 };
 
 export type OutreachView = {

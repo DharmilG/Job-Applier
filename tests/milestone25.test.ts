@@ -46,6 +46,7 @@ const slots: PlaybookSlots = {
   verifiedSkills: ["TypeScript", "Node.js", "React", "Express.js", "Docker", "PostgreSQL"],
   stackPhrase: "your work with TypeScript and Node.js",
   companyHook: "",
+  recipientFirstName: "",
   roleKnown: true,
   proofs: [
     { id: "composable-ecommerce", name: "Composable E-Commerce Platform", stack: ["TypeScript", "Node.js", "PostgreSQL"], contributionClause: "built the storefront APIs, the order flow and catalog caching that keep the checkout path fast under load", shortResult: "it shipped as a working full-stack platform" },

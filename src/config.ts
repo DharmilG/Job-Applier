@@ -94,6 +94,9 @@ export const PATHS = {
   decisionServerLog: path.join(ROOT, "data", "runs", "decision-server.log"),
   outreachPlaybookExample: path.join(ROOT, "data", "outreach-playbook.example.md"),
   draftEvalRuns: path.join(ROOT, "data", "runs", "draft-eval.jsonl"),
+  /** The multi-model writer benchmark: metrics as jsonl, full drafts as markdown. */
+  writerEval: path.join(ROOT, "data", "runs", "writer-eval.jsonl"),
+  writerEvalSamples: path.join(ROOT, "data", "runs", "writer-eval-samples.md"),
   outreachPauses: path.join(ROOT, "data", "runs", "outreach-pauses.json"),
   /** PIDs of a manually started local decision server and of the runner's Chrome, for GPU handover. */
   gpuSlot: path.join(ROOT, "data", "gpu-slot.json"),
@@ -696,14 +699,36 @@ export const DRAFT_EVAL_LOCAL = {
 } as const;
 
 /** Ordered, individually toggleable stateless CLI writer chain. No secret lives here. */
-export const WRITER_PROVIDER_IDS = ["codex", "freebuff", "antigravity", "opencode", "local", "human"] as const;
+/**
+ * The writer providers, in default order. `freebuff` was removed: it has no headless mode and
+ * launched an interactive TUI, which only produced hangs and timeouts. An old policy file that
+ * still names it is migrated away rather than rejected (see WRITER_CHAIN_DEFAULT).
+ */
+export const WRITER_PROVIDER_IDS = ["opencode", "codex", "antigravity", "local", "human"] as const;
+/** Providers a policy file may still name from an earlier version, mapped to their replacement. */
+export const RETIRED_PROVIDERS: Record<string, string> = { freebuff: "opencode" };
 export const WRITER_CHAIN_DEFAULT = [...WRITER_PROVIDER_IDS];
 export const WRITER_PROVIDERS_DEFAULT: Record<(typeof WRITER_PROVIDER_IDS)[number], boolean> = {
-  codex: true, freebuff: true, antigravity: true, opencode: true, local: true, human: true,
+  opencode: true, codex: true, antigravity: true, local: true, human: true,
 };
 export const WRITER_MODELS_DEFAULT: Record<string, string> = {
-  codex: "gpt-5.1-codex-mini", freebuff: "auto", antigravity: "gemini-3.8-flash-low", opencode: "gemini-3.8-flash-low", local: "kev-4b", human: "human",
+  // An empty Codex model lets Codex use the account's own default, so a provider-side rename
+  // never breaks the tool. The model actually used is read back from Codex's JSONL telemetry.
+  codex: "", antigravity: "gemini-4-hydrogen-low", opencode: "opencode/beam-free", local: "kev-4b", human: "human",
 };
+/**
+ * The OpenCode fallback cascade. Free models first, the paid NVIDIA key last, so quota is
+ * preserved. Each model may be switched off individually in policy without touching the others.
+ * IDs are the exact ones `opencode models` reports.
+ */
+export const OPENCODE_MODELS_DEFAULT = [
+  "opencode/beam-free",
+  "opencode/deepseek-v4.1-flash-free",
+  "nvidia/stepfun-ai/step-5-preview",
+  "opencode/hy4-flash-free",
+] as const;
+/** The web-research provider order: Codex searches best, Antigravity is the failover. */
+export const RESEARCH_CHAIN_DEFAULT = ["codex", "antigravity"] as const;
 /** Polite India city/fresher source. Paths are read-only public listing pages. */
 export const GULLYHIRE = {
   base: "https://gullyhire.in",

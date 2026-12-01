@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { DAILY, DISCOVER, OUTREACH, PATHS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, WRITER_PROVIDER_IDS } from "../config.js";
+import { DAILY, DISCOVER, OUTREACH, PATHS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, WRITER_PROVIDER_IDS, RETIRED_PROVIDERS, OPENCODE_MODELS_DEFAULT } from "../config.js";
 import type { QueueEntry } from "../jobs/queue.js";
 
 export const Policy = z.object({
@@ -36,6 +36,13 @@ export const Policy = z.object({
   writerChain: z.array(z.enum(WRITER_PROVIDER_IDS)).default(WRITER_CHAIN_DEFAULT),
   writerProviders: z.record(z.enum(WRITER_PROVIDER_IDS), z.boolean()).default(WRITER_PROVIDERS_DEFAULT),
   writerModels: z.record(z.string(), z.string()).default({}),
+  /**
+   * The ordered OpenCode model cascade, tried in turn with a per-model cooldown before the
+   * chain fails over. A model switched off here keeps its quota and is skipped.
+   */
+  opencodeModels: z.array(z.string().min(1)).default([...OPENCODE_MODELS_DEFAULT]),
+  /** OpenCode models switched off individually, so a quota can be preserved without reordering. */
+  opencodeDisabled: z.array(z.string().min(1)).default([]),
   /** Business days before a first follow-up, and the hard cap on total follow-ups. */
   followupWaitBusinessDays: z.number().int().min(1).max(30).default(OUTREACH.followupWaitBusinessDays),
   maxFollowUps: z.number().int().min(0).max(OUTREACH.maxFollowUps).default(OUTREACH.autoEligibleFollowUps),
@@ -57,9 +64,35 @@ export type Policy = z.infer<typeof Policy>;
 /** The policy, or null when the person has not written one. A file that is not valid is an error, never a default. */
 export function loadPolicy(file = PATHS.policy): Policy | null {
   if (!existsSync(file)) return null;
-  const parsed = Policy.safeParse(JSON.parse(readFileSync(file, "utf8")));
+  const parsed = Policy.safeParse(migratePolicy(JSON.parse(readFileSync(file, "utf8"))));
   if (!parsed.success) throw new Error(`${file} is not valid: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).slice(0, 3).join("; ")}`);
   return parsed.data;
+}
+
+/**
+ * Folds a policy written for an older version into today's shape. A provider that no longer
+ * exists is replaced by its successor rather than rejected, so an old file never blocks a run,
+ * and a chain entry that is gone entirely is dropped instead of failing Zod.
+ */
+export function migratePolicy(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const p = { ...(raw as Record<string, unknown>) };
+  const chain = Array.isArray(p.writerChain) ? [...p.writerChain] : [];
+  const folded = chain
+    .map((id) => (typeof id === "string" ? RETIRED_PROVIDERS[id] ?? id : id))
+    .filter((id): id is string => typeof id === "string" && (WRITER_PROVIDER_IDS as readonly string[]).includes(id));
+  p.writerChain = [...new Set(folded)];
+  if (p.writerProviders && typeof p.writerProviders === "object") {
+    const providers = { ...(p.writerProviders as Record<string, unknown>) };
+    for (const retired of Object.keys(RETIRED_PROVIDERS)) delete providers[retired];
+    p.writerProviders = providers;
+  }
+  if (p.writerModels && typeof p.writerModels === "object") {
+    const models = { ...(p.writerModels as Record<string, unknown>) };
+    for (const retired of Object.keys(RETIRED_PROVIDERS)) delete models[retired];
+    p.writerModels = models;
+  }
+  return p;
 }
 
 /** Why the policy keeps a job out of the daily run, or null when it may go. */

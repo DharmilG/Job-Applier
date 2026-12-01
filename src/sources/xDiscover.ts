@@ -9,6 +9,7 @@ import { withStore, writeAtomic } from "../util/store.js";
 import { atsFromUrl, canonicalUrl, jobId } from "../jobs/normalize.js";
 import type { Job } from "../jobs/normalize.js";
 import { entryFor, loadQueue, mutateQueue } from "../jobs/queue.js";
+import { emptyRow, loadRows, saveRows } from "../log/csv.js";
 import { followShortLink } from "./shortLinks.js";
 import { choice } from "../jev/questions.js";
 import { noul } from "../jev/questions.js";
@@ -103,15 +104,18 @@ export function saveOutreachCsv(entries: OutreachEntry[], file = PATHS.outreachC
 }
 
 /** Register a hiring account once, case-insensitively, and advance what was last seen. */
-export function registerAccount(tweet: CapturedTweet, now: string, file = PATHS.xWatchlist): void {
+export function registerAccount(tweet: CapturedTweet, now: string, file = PATHS.xWatchlist, curated = false): void {
   const handle = tweet.authorHandle.trim().replace(/^@/, "");
-  if (isAggregator(handle)) return;
+  // A curated account the person chose is registered even when it reposts jobs: the blocklist
+  // exists to keep bots out of a watchlist, not to overrule a person's own choice.
+  if (!curated && isAggregator(handle)) return;
   mutateWatchlist((list) => {
     const found = list.accounts.find((a) => a.handle.toLowerCase() === handle.toLowerCase());
     if (!found) {
-      list.accounts.push({ handle, discoveredAt: now, lastCheckedAt: now, lastSeenTweetId: tweet.tweetId, hitCount: 1 });
+      list.accounts.push({ handle, discoveredAt: now, lastCheckedAt: now, lastSeenTweetId: tweet.tweetId, hitCount: 1, curated_job_source: curated });
       return;
     }
+    if (curated) found.curated_job_source = true;
     found.lastCheckedAt = now;
     found.hitCount += 1;
     if (!found.lastSeenTweetId || Number(tweet.tweetId) > Number(found.lastSeenTweetId) || found.lastSeenTweetId === tweet.tweetId) found.lastSeenTweetId = tweet.tweetId;
@@ -122,7 +126,10 @@ export type Route = { kind: "ats" | "outreach"; url?: string | undefined; email?
 
 /** ATS links first; everything else becomes outreach with a deterministic contact cue. */
 export async function routeTweet(tweet: CapturedTweet): Promise<Route> {
-  for (const raw of tweet.expandedUrls) {
+  // Aggregator accounts hide the link in their own first reply, so the parent tweet's links are
+  // only half the picture: the author replies are searched second.
+  const candidates = [...tweet.expandedUrls, ...tweet.authorReplies.flatMap((r) => r.expandedUrls)];
+  for (const raw of candidates) {
     let short = false;
     try {
       short = /(^|\.)t\.co$/i.test(new URL(raw).hostname);
@@ -135,6 +142,30 @@ export async function routeTweet(tweet: CapturedTweet): Promise<Route> {
   const email = tweet.extractedEmail ?? EMAIL.exec(tweet.text)?.[0];
   const dmMethod = DM.test(tweet.text) || tweet.dmRequested ? "DM the author on X" : undefined;
   return { kind: "outreach", email, dmMethod };
+}
+
+/** Every destination a hiring tweet links to, from the parent and the author's replies. */
+export function allTweetLinks(tweet: CapturedTweet): string[] {
+  return [...tweet.expandedUrls, ...tweet.authorReplies.flatMap((r) => r.expandedUrls)];
+}
+
+/** ATS hosts the tool can fill a form on without a sign-in wall. */
+const FILLABLE_ATS = /greenhouse\.io$|lever\.co$|ashbyhq\.com$|workable\.com$|smartrecruiters\.com$|myworkdayjobs\.com$|keka\.com$|zohorecruit\.com$|dover\.io$|rippling\.com$/i;
+/** Destinations that always require the person: a sign-in wall or a bespoke portal. */
+const HAND_ONLY = /linkedin\.com$|(^|\.)careers?\.(arm|google|microsoft)\.com$|(^|\.)jobs\.lever\.co$|(^|\.)binary\.so$/i;
+
+/**
+ * A job destination the tool cannot fill in a browser on its own: a sign-in wall or a portal
+ * with no machine-fillable form. These go to Apply by Hand with the tweet kept as context.
+ */
+export function isHandOnlyDestination(url: string): boolean {
+  const host = (() => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } })();
+  // A string that is not a URL at all is not a destination: it is dropped, never hand-applied.
+  if (!host) return false;
+  if (FILLABLE_ATS.test(host)) return false;
+  if (HAND_ONLY.test(host)) return true;
+  // Anything that is not a recognised ATS is a company portal, i.e. a bespoke form.
+  return !ATS_HOST.test(url);
 }
 
 export type XSummary = { scanned: number; ats: string[]; outreach: string[]; skipped: number; accounts: number };
@@ -206,6 +237,40 @@ function recordXEval(handle: string, kind: XAuthorKind, at: string): void {
   }
 }
 
+/** True when the watchlist marks this handle as a job source the person chose themselves. */
+export function isCuratedSource(handle: string, file = PATHS.xWatchlist): boolean {
+  const h = handle.trim().replace(/^@/, "").toLowerCase();
+  if (!h) return false;
+  return loadWatchlist(file).accounts.some((a) => a.handle.toLowerCase() === h && a.curated_job_source);
+}
+
+export type ManualRow = { company: string; title: string; url: string; reason: string; note: string };
+
+/**
+ * Writes a hand-only destination into the application record, where `manual.csv` and the Apply
+ * by Hand screen read it. Both those files are rebuilt from the record on every save, so a row
+ * with a left-for-you status is what makes a hand-only link reach the person.
+ */
+export function recordHandOnly(url: string, tweet: CapturedTweet): void {
+  const company = tweet.company ?? tweet.authorHandle.replace(/^@/, "");
+  const title = (tweet.text.split(/\n/)[0] ?? "Role from X discovery").slice(0, 120);
+  const rows = loadRows();
+  const link = canonicalUrl(url);
+  // One row per destination, so the same link found twice does not appear twice.
+  if (rows.some((r) => r["Job Link"] === link)) return;
+  const row = emptyRow();
+  row.Company = company;
+  row["Role / Title"] = title;
+  row["Job Link"] = link;
+  row.ATS = atsFromUrl(link);
+  row["App. Status"] = "login_required";
+  row["Skip Reason"] = `LinkedIn sign-in or company portal: apply by hand. Tweet: ${tweet.tweetUrl}`;
+  row["Job ID"] = jobId(link);
+  row.Source = "x-discover";
+  rows.push(row);
+  saveRows(rows);
+}
+
 export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
   const at: string = (deps.now ?? (() => new Date()))().toISOString();
   const files = deps.files ?? xImportFiles();
@@ -227,11 +292,20 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
       if (seen.has(id)) { summary.skipped++; continue; }
       seen.add(id);
       summary.scanned++;
-      const authorKind = await classifyXAuthor(tweet, deps.jev);
+      // A curated account the person chose keeps its registration even when the blocklist
+      // would otherwise treat it as a reposter.
+      const curated = isCuratedSource(tweet.authorHandle, deps.watchlistFile);
+      const authorKind = curated ? "recruiter" : await classifyXAuthor(tweet, deps.jev);
       recordXEval(tweet.authorHandle, authorKind, at);
-      if (authorKind !== "job_aggregator_bot") registerAccount(tweet, at, deps.watchlistFile);
+      registerAccount(tweet, at, deps.watchlistFile, curated);
       const route = await routeTweet(tweet);
       if (route.kind === "ats" && route.url) {
+        // A destination the tool cannot fill on its own goes to Apply by Hand with the tweet
+        // kept as context, instead of being dropped.
+        if (isHandOnlyDestination(route.url)) {
+          recordHandOnly(route.url, tweet);
+          continue;
+        }
         const ok = await enqueue(route.url);
         if (ok) summary.ats.push(route.url);
         else summary.skipped++;

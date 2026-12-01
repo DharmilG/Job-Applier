@@ -8,7 +8,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, childEnv } from "../config.js";
+import { WRITER_HARNESS, WRITER_MODELS_DEFAULT, WRITER_PROVIDER_IDS, WRITER_CHAIN_DEFAULT, WRITER_PROVIDERS_DEFAULT, OPENCODE_MODELS_DEFAULT, childEnv } from "../config.js";
 import type { Policy } from "../run/policy.js";
 import { runWriter } from "../answers/resolve.js";
 
@@ -25,10 +25,12 @@ export type WriterCall = {
   schema: z.ZodTypeAny;
   policy?: Policy | undefined;
   meta?: { purpose?: "log" | "resolve" | "tailor"; jobId?: string } | undefined;
+  /** A research call gets web search; a drafting call must not. */
+  webSearch?: boolean | undefined;
 };
 export type ProviderError = { provider: WriterProviderId; reason: string };
 export type WriterOutcome =
-  | { ok: true; provider: WriterProviderId; value: unknown; raw: string }
+  | { ok: true; provider: WriterProviderId; model: string; value: unknown; raw: string }
   | { ok: false; provider: WriterProviderId; reason: string; human: boolean; providerErrors: ProviderError[] };
 
 export type WriterDeps = {
@@ -67,26 +69,38 @@ export function parseJsonLoose(stdout: string): unknown {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-/** The exact, verified headless invocation for each installed provider. */
-export function providerCommand(id: WriterProviderId, model: string, prompt: string): { cmd: string; args: string[]; stdin?: string } | null {
+/**
+ * The exact, verified headless invocation for each installed provider. `webSearch` adds the
+ * web-research capability a research call needs: Codex gets its MCP search tool rather than the
+ * `web_search=disabled` override the form writer applies, and Antigravity keeps its built-in
+ * search_web. Drafting calls must not pass it.
+ */
+export function providerCommand(
+  id: WriterProviderId,
+  model: string,
+  prompt: string,
+  opts: { webSearch?: boolean | undefined } = {},
+): { cmd: string; args: string[]; stdin?: string } | null {
   switch (id) {
     case "codex":
       // Verified with `codex exec --help` (v0.172.0): read-only sandbox, explicit cwd, no repo needed,
       // no persisted sessions, JSONL events on stdout. --add-dir and bypass flags are never used.
+      // An empty model omits -m so Codex uses the account default and a provider rename is harmless.
       return {
         cmd: "codex",
         args: [
           "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
           "--skip-git-repo-check", "--ephemeral", "--json",
+          // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt.
+          "-c", "project_doc_max_bytes=0",
+          ...(opts.webSearch ? [] : ["-c", "web_search=disabled"]),
           ...(model ? ["-m", model] : []),
           prompt,
         ],
       };
-    case "freebuff":
-      // Verified: --cwd <dir>. No --trust-agents (would load repo .agents/mcp.json).
-      return { cmd: "freebuff", args: ["--cwd", WRITER_HARNESS.sandbox], stdin: prompt };
     case "antigravity":
       // Verified: `-p=<prompt>` must be one argument; --print-timeout takes a Go duration string.
+      // --agent is deliberately never passed: agy v1.5.17+ multiplies custom-agent quota by four.
       return {
         cmd: "agy",
         args: ["--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(WRITER_HARNESS.agyTimeoutMs / 1000)}s`, `-p=${prompt}`],
@@ -123,7 +137,7 @@ export function selectExecutable(lines: string[]): string | null {
   return null;
 }
 
-const defaultWhich = async (cmd: string): Promise<string | null> => {
+export const defaultWhich = async (cmd: string): Promise<string | null> => {
   if (process.platform !== "win32") {
     try {
       const { stdout } = await run("which", [cmd], { timeout: 3000, windowsHide: true });
@@ -143,7 +157,7 @@ const defaultWhich = async (cmd: string): Promise<string | null> => {
 /** agy needs longer for a full playbook prompt; the other CLIs stay at the default. */
 export const providerTimeout = (id: WriterProviderId): number => id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs;
 
-const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
+export const defaultExec: NonNullable<WriterDeps["exec"]> = async (cmd, args, opts) => {
   try {
     // childEnv keeps secrets out but preserves Windows/Unix home paths a CLI needs for its login cache.
     const { stdout } = await run(cmd, args, { cwd: opts.cwd, env: childEnv(), timeout: opts.timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...(opts.stdin ? { input: opts.stdin } : {}) });
@@ -171,13 +185,44 @@ export async function writerStatus(opts: { now?: () => Date; deps?: Pick<WriterD
   const chain = [...WRITER_PROVIDER_IDS];
   const out: Array<{ id: WriterProviderId; installed: boolean; enabled: boolean; model: string; coolingDown: boolean; lastError?: string | undefined }> = [];
   for (const id of chain) {
-    const command = providerCommand(id, WRITER_MODELS_DEFAULT[id] ?? "auto", "");
+    const model = id === "opencode" ? (opencodeModelsOf(opts.policy)[0] ?? "") : singleModelOf(opts.policy, id);
+    const command = providerCommand(id, model || "auto", "");
     const resolved = command ? await which(command.cmd) : null;
     const installed = id === "human" || id === "local" ? true : isSpawnable(resolved);
     const until = cooldowns.get(id) ?? 0;
-    out.push({ id, installed, enabled: gate(opts.policy, id), model: WRITER_MODELS_DEFAULT[id] ?? "auto", coolingDown: until > now().getTime() });
+    out.push({ id, installed, enabled: gate(opts.policy, id), model: model || "auto", coolingDown: until > now().getTime() });
   }
   return out;
+}
+
+/** The cascade of models a real probe should walk, for `npx jev writer check`. */
+export function probeTargets(policy: Policy | undefined): { provider: WriterProviderId; model: string }[] {
+  const out: { provider: WriterProviderId; model: string }[] = [];
+  for (const id of chainOf(policy)) {
+    if (id === "human") continue;
+    if (id === "local") { out.push({ provider: id, model: WRITER_MODELS_DEFAULT.local ?? "kev-4b" }); continue; }
+    for (const model of id === "opencode" ? opencodeModelsOf(policy) : [singleModelOf(policy, id)]) {
+      if (model) out.push({ provider: id, model });
+    }
+  }
+  return out;
+}
+
+/** The single model a non-OpenCode provider runs, from policy or the shipped default. */
+export function singleModelOf(policy: Policy | undefined, id: WriterProviderId): string {
+  const fromPolicy = policy?.writerModels?.[id];
+  return (fromPolicy ?? WRITER_MODELS_DEFAULT[id] ?? "") as string;
+}
+
+/**
+ * The OpenCode model cascade, from policy in the person's own order, falling back to the shipped
+ * one. A model switched off is simply absent, so its quota is never touched.
+ */
+export function opencodeModelsOf(policy: Policy | undefined): string[] {
+  const fromPolicy = policy?.opencodeModels;
+  const list = fromPolicy?.length ? fromPolicy : [...OPENCODE_MODELS_DEFAULT];
+  const off = new Set((policy?.opencodeDisabled ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return [...new Set(list.map((m) => m.trim()).filter(Boolean))].filter((m) => !off.has(m.toLowerCase()));
 }
 
 /** Runs the enabled chain in order. Never launches anything for "human". */
@@ -203,7 +248,6 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
       const compact = providerErrors.map((e) => `${e.provider}: ${e.reason.replace(/[\r\n]+/g, " ").slice(0, 100)}`).join("; ");
       return { ok: false, provider: "human", reason: `held for the person to write${compact ? `; failed: ${compact}` : ""}`, human: true, providerErrors };
     }
-    const model = (policy?.writerModels?.[id] ?? WRITER_MODELS_DEFAULT[id] ?? "auto") as string;
 
     if (id === "local") {
       try {
@@ -211,7 +255,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
           ? await deps.localWrite(call.prompt, call.system ?? "")
           : await runWriter(call.prompt, call.system ?? "", { purpose: call.meta?.purpose ?? "log", jobId: call.meta?.jobId ?? "writer" });
         const value = call.schema.parse(parseJsonLoose(raw));
-        return { ok: true, provider: id, value, raw };
+        return { ok: true, provider: id, model: WRITER_MODELS_DEFAULT.local ?? "kev-4b", value, raw };
       } catch (err) {
         note(id, String(err instanceof Error ? err.message : err));
         cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
@@ -219,29 +263,43 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
       }
     }
 
-    const command = providerCommand(id, model, call.prompt);
-    if (!command) { last = `${id} has no safe headless command`; continue; }
-    const found = await which(command.cmd);
-    if (!found || !isSpawnable(found)) {
-      cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
-      note(id, `${command.cmd} is not installed or not spawnable`);
-      continue;
-    }
-    const launch = launchCommand(found, command.args);
-    try {
-      mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-      const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin });
-      if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
-      const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
-      const value = call.schema.parse(parseJsonLoose(raw));
-      return { ok: true, provider: id, value, raw };
-    } catch (err) {
-      let reason = String(err instanceof Error ? err.message : err);
-      if (AUTH_PATTERN.test(reason)) reason = `${id} authentication error: ${reason.slice(0, 120)}`;
-      else if (QUOTA_PATTERN.test(reason)) reason = `${id} quota/rate limit: ${reason.slice(0, 120)}`;
-      note(id, reason);
-      cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
-      continue;
+    // OpenCode walks its own ordered model cascade, with a cooldown per model, before the chain
+    // moves on. A model switched off in policy keeps its quota and is skipped without a call.
+    const models = id === "opencode" ? opencodeModelsOf(policy) : [singleModelOf(policy, id)];
+    for (const model of models) {
+      const cooling = cooldowns.get(`${id}:${model}`) ?? 0;
+      if (cooling > now().getTime()) { note(id, `${id}/${model} is cooling down`); continue; }
+      const command = providerCommand(id, model, call.prompt, { webSearch: call.webSearch });
+      if (!command) { last = `${id} has no safe headless command`; continue; }
+      const found = await which(command.cmd);
+      if (!found || !isSpawnable(found)) {
+        cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
+        note(id, `${command.cmd} is not installed or not spawnable`);
+        continue;
+      }
+      const launch = launchCommand(found, command.args);
+      try {
+        mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
+        const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin });
+        if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
+        const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
+        const value = call.schema.parse(parseJsonLoose(raw));
+        return { ok: true, provider: id, model, value, raw };
+      } catch (err) {
+        let reason = String(err instanceof Error ? err.message : err);
+        if (AUTH_PATTERN.test(reason)) reason = `${id} authentication error: ${reason.slice(0, 120)}`;
+        else if (QUOTA_PATTERN.test(reason)) reason = `${id}/${model} quota/rate limit: ${reason.slice(0, 120)}`;
+        else reason = `${id}/${model} failed: ${reason.slice(0, 120)}`;
+        note(id, reason);
+        // Only a quota or rate limit cools a model down; a plain bad-answer failure would
+        // otherwise hide the other models for fifteen minutes. A single-model provider is
+        // cooled at the provider level too, so it is not retried until the cooldown passes.
+        if (QUOTA_PATTERN.test(reason) || AUTH_PATTERN.test(reason)) {
+          cooldowns.set(`${id}:${model}`, now().getTime() + WRITER_HARNESS.cooldownMs);
+          if (id !== "opencode") cooldowns.set(id, now().getTime() + WRITER_HARNESS.cooldownMs);
+        }
+        continue;
+      }
     }
   }
   return { ok: false, provider: "human", reason: last.slice(0, 200) || FAIL_PATTERN.source, human: true, providerErrors };

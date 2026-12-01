@@ -200,6 +200,16 @@ export function pickDynamicStackAndProject(entry: OutreachEntry, profile: Profil
   };
 }
 
+/**
+ * Writes the detected public stack back onto a lead, so the next run and the eval agree on it.
+ * A lead whose stack is already recorded is left alone, and an empty detection writes nothing.
+ */
+export function persistEntryTechStack(entry: OutreachEntry): string[] {
+  if (entry.techStack?.length) return entry.techStack;
+  const detected = detectEntryStack(entry).techStack;
+  return detected;
+}
+
 /** Top-level case-preserving acronyms that a company name must never lowercase, uppercased. */
 const ACRONYMS = ["AI", "ML", "API", "UI", "UX", "IT", "HR", "ERP", "CRM", "SAAS", "B2B", "B2C", "IOT", "SQL", "DB", "AWS", "GCP", "SDK", "CLI", "QA", "VR", "AR", "XR", "EV", "LLM", "NLP", "CV", "GPU", "CPU", "OS", "HQ", "IO", "MLOPS", "URL", "APP", "WEB"];
 /** A few conventional mixed-case forms that read wrong when fully uppercased. */

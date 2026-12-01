@@ -6,6 +6,7 @@ import type { EmailDraft, OutreachEntry } from "../sources/xSchema.js";
 import { verifiedProjectNames } from "./playbook.js";
 import { isTrainingInstitute } from "./recipientGuard.js";
 import { detectEntryStack } from "./techStack.js";
+import { hasEvalTag } from "./playbook.js";
 
 export const BANNED_PHRASES = [
   "hello sir", "respected sir", "respected ma'am", "esteemed organization", "esteemed organisation",
@@ -157,6 +158,8 @@ export function playbookProblems(draft: Pick<EmailDraft, "subject" | "body" | "k
   }
   if (/\s[.,!?]| {2,}|,,/.test(text)) problems.push("broken punctuation or double space in body");
   if (hasTrainingInstituteContext(entry)) problems.push("training institute or coaching academy lead");
+  // An eval footer is a testing artefact; it must never reach a live Gmail draft or a sent email.
+  if (hasEvalTag(`${draft.subject} ${draft.body}`)) problems.push("eval footer tag must never be sent");
   if (hasPlaceholderUrl(`${draft.subject} ${text}`)) problems.push("placeholder or invalid URL in draft");
   for (const paren of text.match(/\(([^)]*)\)/g) ?? []) {
     const inner = paren.slice(1, -1);

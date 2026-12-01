@@ -96,7 +96,10 @@ describe("writer harness", () => {
     expect(command?.cmd).toBe("codex");
     expect(command?.args).toEqual([
       "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
-      "--skip-git-repo-check", "--ephemeral", "--json", "-m", "fast-model", "fill blanks",
+      // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt, and a
+      // drafting call explicitly disables web search.
+      "--skip-git-repo-check", "--ephemeral", "--json", "-c", "project_doc_max_bytes=0", "-c", "web_search=disabled",
+      "-m", "fast-model", "fill blanks",
     ]);
     for (const banned of ["--dangerously-bypass-approvals-and-sandbox", "--sandbox workspace-write", "--add-dir", "--approve-for-me"]) {
       expect(command?.args.join(" ")).not.toContain(banned);
@@ -108,7 +111,7 @@ describe("writer harness", () => {
     const d = deps({ authFor: "codex", cooldowns });
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("freebuff");
+    if (out.ok) expect(out.provider).toBe("opencode");
     expect(cooldowns.has("codex")).toBe(true);
   });
 
@@ -125,7 +128,7 @@ describe("writer harness", () => {
     const p = base ? { ...base, writerProviders: { ...base.writerProviders, codex: false } } : undefined;
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("freebuff");
+    if (out.ok) expect(out.provider).toBe("opencode");
     expect(d.calls.some((c) => c.startsWith("codex|"))).toBe(false);
   });
 
@@ -134,7 +137,7 @@ describe("writer harness", () => {
     const d = deps({ failFor: "codex", cooldowns });
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("freebuff");
+    if (out.ok) expect(out.provider).toBe("opencode");
     expect(cooldowns.has("codex")).toBe(true);
   });
 
@@ -142,12 +145,12 @@ describe("writer harness", () => {
     const d = deps({ badFirst: true });
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("freebuff");
+    if (out.ok) expect(out.provider).toBe("opencode");
   });
 
   it("ends at human without launching anything when all providers are off", async () => {
     const d = deps();
-    const off = Object.fromEntries(["codex", "freebuff", "antigravity", "opencode", "local"].map((k) => [k, false])) as Record<string, boolean>;
+    const off = Object.fromEntries(["opencode", "codex", "antigravity", "local"].map((k) => [k, false])) as Record<string, boolean>;
     const p = base ? { ...base, writerProviders: { ...base.writerProviders, ...off } } : undefined;
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
     expect(out).toMatchObject({ ok: false, provider: "human", human: true });

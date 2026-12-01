@@ -6,6 +6,7 @@ import { writeWithFallback, type ProviderError, type WriterDeps, type WriterOutc
 import { deterministicSlots, pickOutreachTemplate, PlaybookBlanksSchema, renderPlaybookOutreach, verifiedProjectNames, type PlaybookBlanks, type PlaybookTemplate } from "./playbook.js";
 import { detectEntryStack, pickDynamicStackAndProject } from "./techStack.js";
 import { researchCompany } from "./research.js";
+import { needsHarnessResearch, researchLead } from "./harnessResearch.js";
 import { mutateOutreach } from "../sources/xDiscover.js";
 import { stripNoise } from "./playbook.js";
 
@@ -49,14 +50,29 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
   }
   const contact = pickContact(target);
   const template = pickOutreachTemplate(target, contact);
-  const slots = deterministicSlots(target, profile, contact);
+  // One cached web-research call when the scrape could not say enough, so the recipient's name
+  // and the company hook are verified rather than guessed. Never run twice for the same lead.
+  const chosenEmail = contact?.email ?? target.email ?? "";
+  let target2 = target;
+  if (!target2.research?.modelUsed && !opts.skipResearch && needsHarnessResearch(target2, chosenEmail)) {
+    const finding = await researchLead(target2, profile, { policy: opts.policy, allowHarness: true, chosenEmail });
+    if (finding.modelUsed) {
+      mutateOutreach((list) => {
+        const found = list.entries.find((e) => e.id === target2.id);
+        if (found) { found.research = finding as unknown as OutreachEntry["research"]; found.updatedAt = (opts.now ?? (() => new Date()))().toISOString(); }
+        return list.entries;
+      }, opts.outreachFile);
+      target2 = { ...target2, research: finding as unknown as OutreachEntry["research"] };
+    }
+  }
+  const slots = deterministicSlots(target2, profile, contact);
   const verified = verifiedProjectNames(profile);
   // The stack and project are resolved in code from public evidence, never by the writer.
   const choice = pickDynamicStackAndProject(target, profile);
   const detected = detectEntryStack(target);
   // Exact tech per project, so the model cannot attach an unverified tool to a project.
   const postSnippet = [target.roleSummary, target.dmMethod, target.replySnippet].filter(Boolean).join(" | ").slice(0, 400);
-  if (!target.researchBrief && !target.funding && !postSnippet) {
+  if (!target2.researchBrief && !target2.funding && !postSnippet) {
     return { ok: false, reason: "no verified company context: add a research brief, funding note, or post snippet", template };
   }
   const state = {
@@ -64,8 +80,8 @@ export async function draftPlaybook(entry: OutreachEntry, profile: Profile, opts
     role: slots.role,
     roleKnown: slots.roleKnown,
     detectedTechStack: detected.techStack,
-    productFacts: target.researchBrief ? { summary: target.researchBrief.companySummary, product: target.researchBrief.productNotes, stack: target.researchBrief.stackHints } : null,
-    funding: target.funding ? { stage: target.funding.stage, amount: target.funding.amount } : null,
+    productFacts: target2.researchBrief ? { summary: target2.researchBrief.companySummary, product: target2.researchBrief.productNotes, stack: target2.researchBrief.stackHints } : null,
+    funding: target2.funding ? { stage: target2.funding.stage, amount: target2.funding.amount } : null,
     verifiedSnippet: postSnippet,
     verifiedSkills: slots.verifiedSkills,
     verifiedProjects: verified,

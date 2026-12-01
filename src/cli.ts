@@ -69,6 +69,7 @@ import { bothLocal, closeRunnerChrome, loadGpuState, rememberDecisionPid, releas
 import { startDecisionServer } from "./run/decisionServer.js";
 import { loadAnalytics } from "./run/analytics.js";
 import { formatEmailEval, loadEmailEvalSet, runEmailEval } from "./analytics/emailEval.js";
+import { formatWriterEval, runWriterBenchmark, checkWriterTargets } from "./analytics/writerEval.js";
 import { formatDraftEval, runDraftEval, saveDraftEvalRun } from "./analytics/draftEvalSuite.js";
 import { brief, printFill, printTable } from "./run/print.js";
 import { limiter } from "./util/pace.js";
@@ -404,7 +405,18 @@ program
   .option("--json", "print the analytics as JSON")
   .option("--emails", "run the email-discovery waterfall against the local gold set")
   .option("--drafts", "evaluate every drafted lead across the 9 hard auto-send readiness checks")
-  .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean }) => {
+  .option("--writers", "benchmark every enabled writer model on 5 diverse leads (no sends, no drafts)")
+  .option("--count <n>", "with --writers: how many leads to benchmark (default 5)", int)
+  .option("--research", "with --writers: also compare codex and antigravity research on the same leads")
+  .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean; writers?: boolean; count?: number; research?: boolean }) => {
+    if (o.writers) {
+      const summary = await runWriterBenchmark({ count: o.count ?? 5, research: !!o.research });
+      if (o.json) return console.log(JSON.stringify(summary, null, 2));
+      console.log(formatWriterEval(summary));
+      console.log(`\nSamples: ${PATHS.writerEvalSamples}`);
+      console.log("Metrics: " + PATHS.writerEval);
+      return;
+    }
     if (o.emails) {
       const summary = await runEmailEval(loadEmailEvalSet());
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
@@ -429,6 +441,22 @@ program
     console.log(a.draftEval
       ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.manualDraftReady} manual-draft ready (8 checks) · ${a.draftEval.autoSendReady} auto-send ready (all 9 checks)`
       : "Draft eval: no run yet (npx jev eval --drafts)");
+  });
+
+program
+  .command("writer check")
+  .description("Probe every configured writer model with a one-line JSON check and print a health table")
+  .option("--json", "print the results as JSON")
+  .action(async (o: { json?: boolean }) => {
+    const rows = await checkWriterTargets();
+    if (o.json) return console.log(JSON.stringify(rows, null, 2));
+    if (!rows.length) return console.log("No writer model is configured. Check data/policy.json.");
+    const table = [
+      ["provider/model", "exit", "latency ms", "web search", "status"],
+      ...rows.map((r) => [r.model, String(r.exit), String(r.ms), r.webSearch ? "yes" : "no", r.status]),
+    ];
+    const width = table[0]!.map((_, i) => Math.max(...table.map((x) => (x[i] ?? "").length)));
+    console.log(table.map((r) => r.map((c, i) => c.padEnd(width[i]!)).join("  ").trimEnd()).join("\n"));
   });
 
 program

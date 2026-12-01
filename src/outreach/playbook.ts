@@ -57,8 +57,10 @@ export type PlaybookSlots = {
   proofs: ProofSlot[];
   /** A grounded "your work with Python and TypeScript" phrase from public stack evidence. */
   stackPhrase: string;
-  /** A plain-English product phrase drawn from the lead's own research brief. */
+  /** A plain-English product phrase from the lead's own brief or its web research. */
   companyHook: string;
+  /** The verified given name of the person being emailed, when research found one. */
+  recipientFirstName: string;
   /** False when the lead names no specific posting, so role templates must not name one. */
   roleKnown: boolean;
   internshipProof: string;
@@ -72,8 +74,18 @@ const PRODUCT_SIGNAL = /\b(platform|product|tool|api|engine|suite|solution|servi
 const PAGE_FURNITURE = /^\s*(log ?in|sign ?up|contact us|home|about|careers|pricing|docs?|blog|menu|skip|loading|subscribe|privacy|terms|cookie|copyright|\d+|[*+]+)\b/i;
 /** A capitalised word that only ever starts navigation, never a product phrase. */
 const NOT_A_START = new Set(["company", "log", "in", "sign", "up", "contact", "us", "home", "about", "careers", "menu", "skip", "loading", "the", "a", "an", "and", "for", "of", "to", "with", "powered", "by", "built", "on", "from", "our", "we", "you", "your", "is", "are", "was", "were"]);
+/**
+ * Raw markup and JavaScript a scraper picked up instead of a sentence. A brief that contains
+ * any of it describes nothing, so a hook is never read out of it.
+ */
+const HTML_JS_NOISE = /<span\s|<\/|document\.|getElementById|window\.|function\s*\(|javascript:|&#\d+|\{\{|className/i;
 /** A verb or auxiliary that sits between a company name and its product. */
-const LEAD_VERB = /^.*?\b(is|are|was|were|means|provides|offers|delivers|builds|makes|gives|has|have|helps?)\b\s*(?:a|an|the)?\s*/i;
+const LEAD_VERB = /(?:^|\s)(is|are|was|were|means|provides|offers|delivers|builds|makes|gives|has|have|helps?)(\s+(?:a|an|the))?\s/i;
+/** The leading text of a phrase up to and including that verb, so it can be dropped. */
+const leadVerbPrefix = (text: string): string | null => {
+  const m = LEAD_VERB.exec(text);
+  return m ? text.slice(0, m.index + m[0].length) : null;
+};
 
 /**
  * Pulls a short plain-English product phrase out of the lead's own research brief. The words are
@@ -92,7 +104,9 @@ export function verifiedCompanyHook(entry: OutreachEntry): string {
       .map((s) => s.trim())
       .filter((s) => s.length >= 12 && s.length <= 120);
     for (const sentence of sentences) {
-      if (PAGE_FURNITURE.test(sentence) || /[\d*]|\(|\)|script|getElementById|document\./i.test(sentence)) continue;
+      if (PAGE_FURNITURE.test(sentence) || /[\d*]|\(|\)/i.test(sentence)) continue;
+      // A sentence carrying markup or script is a scrape error, not a company description.
+      if (HTML_JS_NOISE.test(sentence)) return "";
       const words = sentence.split(" ").filter(Boolean);
       const signalAt = words.findIndex((w) => PRODUCT_SIGNAL.test(w));
       if (signalAt < 0) continue;
@@ -113,7 +127,8 @@ export function verifiedCompanyHook(entry: OutreachEntry): string {
         .replace(/[\s,.:;*+-]+$/, "");
       // "Acme is a practical developer platform" reads wrong mid-sentence: drop up to and
       // including the verb, then restore the article the phrase now needs.
-      const trimmed = phrase.replace(LEAD_VERB, "");
+      const verb = leadVerbPrefix(phrase);
+      const trimmed = verb ? phrase.slice(verb.length) : phrase;
       if (trimmed !== phrase && trimmed.length >= 6) {
         phrase = /^[A-Z]/.test(trimmed) ? trimmed : `a ${trimmed}`;
       }
@@ -123,6 +138,35 @@ export function verifiedCompanyHook(entry: OutreachEntry): string {
     }
   }
   return "";
+}
+
+/**
+ * The eval footer appended only by `--eval-tag` for local previews and `npx jev eval --writers`.
+ * `playbookEval` and `delivery` both reject it, so it can never reach a real Gmail draft or a
+ * sent email: the marker is a testing artefact, not something a person should ever see.
+ */
+export const EVAL_TAG_PREFIX = "[EVAL |";
+
+/** True when a subject or body still carries an eval footer, which is never sendable. */
+export function hasEvalTag(text: string): boolean {
+  return text.includes(EVAL_TAG_PREFIX);
+}
+
+/** Builds the footer from the two model names recorded on a lead. */
+export function evalTagLine(research: string, draft: string): string {
+  return `${EVAL_TAG_PREFIX} research: ${research || "scrape"} | draft: ${draft || "none"} ]`;
+}
+
+/** The product hook a cached web research established, when the brief had none. */
+function researchHookOf(entry: OutreachEntry): string {
+  const hook = (entry.research as { productHook?: unknown } | undefined)?.productHook;
+  return typeof hook === "string" && hook.trim() ? hook.trim().slice(0, 120) : "";
+}
+
+/** The verified first name a cached web research established, when the contact list had none. */
+function researchFirstNameOf(entry: OutreachEntry): string {
+  const first = (entry.research as { recipientFirstName?: unknown } | undefined)?.recipientFirstName;
+  return typeof first === "string" && first.trim() ? first.trim() : "";
 }
 
 /** Founder/funded → 1, HR/hiring/email → 2, engineering peer → 3, DM → 5, prior thread → 6. */
@@ -189,7 +233,8 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
     role: entry.roleSummary || ROLE_FALLBACK,
     roleKnown: hasNamedRole(entry),
     stackPhrase,
-    companyHook: verifiedCompanyHook(entry),
+    companyHook: verifiedCompanyHook(entry) || researchHookOf(entry),
+    recipientFirstName: researchFirstNameOf(entry),
     yourName: `${profile.name.first} ${profile.name.last}`.trim(),
     portfolioUrl: profile.links?.portfolio ?? "",
     githubUrl: profile.links?.github ?? "",
@@ -266,10 +311,11 @@ export function cleanRole(raw: string): string {
 }
 
 /** Only a verified human display name earns a personal greeting. */
-export function greetingFor(rawName: string, company: string, recipientEmail = ""): string {
+export function greetingFor(rawName: string, company: string, recipientEmail = "", researchedFirstName = ""): string {
   const clean = cleanCompanyName(company);
   if (recipientEmail && isRoleInbox(recipientEmail)) return `Hi ${clean} team,`;
-  const first = verifiedFirstName(rawName, clean);
+  // A name the research step verified is as good as one the contact list already held.
+  const first = verifiedFirstName(rawName, clean) ?? verifiedFirstName(researchedFirstName, clean);
   if (first) return `Hi ${first},`;
   if (recipientEmail) return "Hi there,";
   return `Hi ${clean} team,`;
@@ -298,7 +344,7 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
   const role = cleanRole(slots.role).slice(0, 32);
   // Without a specific posting, no role template may name "the engineering role opening".
   const roleKnown = slots.roleKnown ?? (role !== ROLE_FALLBACK);
-  const greeting = greetingFor(slots.contactName, company, slots.recipientEmail);
+  const greeting = greetingFor(slots.contactName, company, slots.recipientEmail, slots.recipientFirstName);
   const tech = (s: string) => s.replace(/\bnode\.?js\b/gi, "Node.js").replace(/\btypescript\b/gi, "TypeScript")
     .replace(/\bpostgres(?:ql)?\b/gi, "PostgreSQL").replace(/\bjavascript\b/gi, "JavaScript").replace(/\bpython\b/gi, "Python")
     .replace(/\bredis\b/gi, "Redis").replace(/\breact\b/gi, "React").replace(/\bdocker\b/gi, "Docker").replace(/\bgo\b/g, "Go");
@@ -386,9 +432,14 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
   }
 
   const subject = shortenSubject(roleKnown ? `${role} at ${company} | ${skill1}` : `Building at ${company} with ${skill1}`);
+  // A verified hook turns sentence 1 into a company-specific line instead of a clone sentence.
   const openLine = roleKnown
-    ? `I came across the ${role} opportunity at ${company} and wanted to reach out directly.`
-    : `I came across your work at ${company} and wanted to reach out directly.`;
+    ? (hook
+      ? `I came across the ${role} opportunity at ${company}, noticed your work on ${hook}, and wanted to reach out directly.`
+      : `I came across the ${role} opportunity at ${company} and wanted to reach out directly.`)
+    : (hook
+      ? `I came across your work at ${company} on ${hook} and wanted to reach out directly.`
+      : `I came across your work at ${company} and wanted to reach out directly.`);
   const askLine = roleKnown
     ? "Are you still considering candidates for this position? I'd love to be considered."
     : "Are you currently considering intern or new grad engineers? I'd love to be considered.";

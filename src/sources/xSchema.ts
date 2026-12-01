@@ -14,8 +14,18 @@ export const CapturedTweet = z.object({
   extractedEmail: z.string().optional(),
   dmRequested: z.boolean().optional(),
   company: z.string().optional(),
+  /**
+   * The author's own replies, which is where aggregator accounts put the apply links. Expanded
+   * destinations come from the logged-in X page, so a link only appears once it is followed.
+   */
+  authorReplies: z.array(z.object({
+    tweetId: z.string().min(1),
+    text: z.string().default(""),
+    expandedUrls: z.array(z.string()).default([]),
+  })).default([]),
 });
 export type CapturedTweet = z.infer<typeof CapturedTweet>;
+export type AuthorReply = z.infer<typeof CapturedTweet>["authorReplies"][number];
 
 export const XImportFile = z.object({ version: z.literal(1).default(1), tweets: z.array(CapturedTweet).default([]) });
 export type XImportFile = z.infer<typeof XImportFile>;
@@ -27,6 +37,11 @@ export const WatchAccount = z.object({
   lastSeenTweetId: z.string().optional(),
   hitCount: z.number().int().nonnegative().default(0),
   followed: z.boolean().optional(),
+  /**
+   * A job account watched on purpose, so the aggregator blocklist never applies to it. The
+   * person adds this; the tool never decides that an account is a curated source by itself.
+   */
+  curated_job_source: z.boolean().default(false),
 });
 export const XWatchlistFile = z.object({ version: z.literal(1).default(1), accounts: z.array(WatchAccount).default([]) });
 export type XWatchlistFile = z.infer<typeof XWatchlistFile>;
@@ -141,6 +156,8 @@ export const OutreachEntry = z.object({
   researchBrief: ResearchBrief.optional(),
   /** Public tech stack, ordered by confidence: JD text, GitHub repo languages, careers keywords. */
   techStack: z.array(z.string().max(40)).max(12).optional(),
+  /** One on-demand web research, cached so a lead is never researched twice. */
+  research: z.record(z.string(), z.unknown()).optional(),
   resumeVariant: z.enum(["default", "go"]).default("default"),
   draft: EmailDraft.optional(),
   followUps: z.array(FollowUpRecord).default([]),

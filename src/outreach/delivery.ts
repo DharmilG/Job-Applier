@@ -31,6 +31,7 @@ import { buildMime, messageIdFor } from "./mime.js";
 import { gmailComposeClient, type ComposeClient } from "../mail/gmail.js";
 import { defaultStore, type SecretStore } from "../accounts/secrets.js";
 import { hasPlaceholderUrl, playbookProblems } from "./playbookEval.js";
+import { hasEvalTag } from "./playbook.js";
 import { isHardBlocked, isTrainingInstitute } from "./recipientGuard.js";
 
 export type DeliveryTier = "tier1_manual" | "tier2_draft" | "tier3_send";
@@ -68,6 +69,8 @@ export async function deliver(input: DeliveryInput, files: { outreach?: string; 
   const recipient = input.to || lead.email || lead.contacts.find((c) => c.roleKind !== "general")?.email || "";
   if (!recipient) throw new Error("no public email for this lead; add one first");
   if (hasPlaceholderUrl(`${input.subject} ${input.body}`)) throw new Error("draft contains a placeholder or invalid URL; nothing was created");
+  // An eval footer tag is a testing artefact and is never allowed to reach Gmail.
+  if (hasEvalTag(`${input.subject} ${input.body}`)) throw new Error("draft carries an eval footer tag; nothing was created");
   const isFollowUp = !!input.inReplyTo || lead.followUps.some((f) => f.deliveryTier === "tier3_send");
   // An automated Gmail draft must pass the auto-send readiness gates before it is created.
   // Text the person hand-typed for a manual compose is theirs and is not second-guessed.

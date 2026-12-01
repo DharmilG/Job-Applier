@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { StatusDot } from "@/components/Status";
 import { useDashboard } from "@/lib/dashboard";
 import { useToast } from "@/components/Toasts";
-import { api, errorText, type Analytics, type Automation, type Mode, type Pace, type WriterProviderStatus } from "@/lib/api";
+import { api, errorText, OPENCODE_MODELS_DEFAULT, type Analytics, type Automation, type Mode, type Pace, type WriterProviderStatus } from "@/lib/api";
 
 function Field({ label, value, tone }: { label: string; value: string; tone?: "good" | "slate" | "warn" | "dark" }) {
   return <div className="flex items-center justify-between gap-2 border-b border-hairline py-2 text-xs last:border-0"><span className="text-muted">{label}</span><span className="flex items-center gap-1.5 font-medium">{tone && <StatusDot tone={tone} />}{value}</span></div>;
@@ -94,19 +94,35 @@ export default function SettingsPage() {
         <Card>
           <CardHeader><CardTitle>Writer provider chain</CardTitle></CardHeader>
           <CardContent className="divide-y divide-hairline px-0 py-0">
-            {(writers.length ? writers : ["codex", "freebuff", "antigravity", "opencode", "local", "human"].map((id) => ({
+            {(writers.length ? writers : ["opencode", "codex", "antigravity", "local", "human"].map((id) => ({
               id, installed: false, enabled: true, model: "", coolingDown: false,
             }))).map((w) => (
               <div key={w.id} className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
                 <StatusDot tone={w.installed ? "good" : "slate"} />
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{w.id === "antigravity" ? "Antigravity (agy)" : w.id === "local" ? "Local Kev-4B" : w.id.charAt(0).toUpperCase() + w.id.slice(1)}</div>
+                  <div className="font-medium">{w.id === "antigravity" ? "Antigravity (agy)" : w.id === "opencode" ? "OpenCode (cascade)" : w.id === "local" ? "Local Kev-4B" : w.id.charAt(0).toUpperCase() + w.id.slice(1)}</div>
                   <div className="text-[10px] text-muted">{w.installed === false ? "not found on PATH" : "installed"} · {(w as WriterProviderStatus).coolingDown ? "cooling down" : "ready"}</div>
                 </div>
                 <Input aria-label={`${w.id} model`} className="h-7 w-28 font-mono text-[10px]" defaultValue={(w as WriterProviderStatus).model ?? ""} placeholder="model" />
                 <Switch checked={policy.writerProviders?.[w.id] ?? true} onCheckedChange={(v) => void savePolicy({ writerProviders: { ...policy.writerProviders, [w.id]: v } })} />
               </div>
             ))}
+            <div className="px-4 py-3">
+              <div className="text-xs font-medium">OpenCode model cascade</div>
+              <div className="mt-1 text-[10px] text-muted">Tried in order with a per-model cooldown; OFF preserves that model's quota.</div>
+              <div className="mt-2 divide-y divide-hairline">
+                {(policy.opencodeModels ?? OPENCODE_MODELS_DEFAULT).map((m: string) => (
+                  <div key={m} className="flex items-center gap-2 py-1.5">
+                    <StatusDot tone={(policy.opencodeDisabled ?? []).includes(m) ? "slate" : "good"} />
+                    <span className="flex-1 font-mono text-[10px]">{m}</span>
+                    <Switch
+                      checked={!(policy.opencodeDisabled ?? []).includes(m)}
+                      onCheckedChange={(v) => void savePolicy({ opencodeDisabled: v ? (policy.opencodeDisabled ?? []).filter((x: string) => x !== m) : [...(policy.opencodeDisabled ?? []), m] })}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
             <p className="px-4 py-2 text-[10px] text-muted">Providers are tried in order; OFF preserves that tool's quota. Human always holds the lead instead of aborting.</p>
           </CardContent>
         </Card>
@@ -200,6 +216,28 @@ export default function SettingsPage() {
               </div>
               <div className="mt-2 text-[10px] text-muted">Draft ready: {analytics?.draftEval ? `${analytics.draftEval.manualDraftReady}/${analytics.draftEval.evaluated} · ${Math.round(analytics.draftEval.overallReadyRate * 100)}% · auto-send ready ${analytics.draftEval.autoSendReady}` : "no eval run yet"}</div>
               <div className="mt-2 text-[10px] text-muted">Per template: {Object.entries(analytics?.outreach.playbook.byTemplate ?? {}).map(([k, v]) => `${k} ${v.delivered} · ${Math.round(v.replyRate * 100)}%`).join(" · ") || "no sends recorded yet"}</div>
+              <div className="mt-2 border-t border-hairline pt-2">
+                <div className="text-[10px] font-medium">Writer benchmark (npx jev eval --writers)</div>
+                <div className="mt-1 grid grid-cols-[1.6fr_repeat(8,1fr)] gap-1 text-[10px] tabular text-muted">
+                  <span className="font-medium">model</span>
+                  <span>drafts</span><span>9-check</span><span>ready</span>
+                  <span>person.</span><span>stack</span><span>spam</span><span>prof.</span><span>p50 ms</span>
+                </div>
+                {(analytics?.writerEval?.models ?? []).map((m) => (
+                  <div key={m.provider + "/" + m.model} className="mt-0.5 grid grid-cols-[1.6fr_repeat(8,1fr)] gap-1 text-[10px] tabular">
+                    <span className="truncate font-mono">{m.provider}/{m.model}</span>
+                    <span>{m.drafts}/5</span>
+                    <span>{Math.round(m.passRate * 100)}%</span>
+                    <span>{m.autoSendReady}/5</span>
+                    <span>{m.avgPersonalization.toFixed(2)}</span>
+                    <span>{m.avgStack.toFixed(2)}</span>
+                    <span>{m.avgSpam.toFixed(2)}</span>
+                    <span>{m.avgProfessional.toFixed(2)}</span>
+                    <span>{m.p50LatencyMs}</span>
+                  </div>
+                ))}
+                {analytics?.writerEval?.models?.length ? null : <div className="mt-1 text-[10px] text-muted">no benchmark run yet</div>}
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

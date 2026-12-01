@@ -74,6 +74,42 @@ hiring posts go into `data/outreach.json` and `applications/outreach.csv`.
 Show the user the summary and the new watched handles. Open `/report` for the
 Founder Outreach and Apply by Hand screens.
 
+## Curated job accounts (`from:` search + first-reply expansion)
+
+Some accounts a person follows on purpose are aggregators: they post
+multi-company lists in the parent tweet and put the apply links in their own
+first reply, so a link-agnostic post looks empty. The profile page also
+virtualises at about five posts, which hides a 14-day window.
+
+When the user names such an account (for example `@Aditya_Chawla20`):
+
+1. Add the handle to `data/x-watchlist.json` with `curated_job_source: true`.
+   That flag is honoured before the aggregator blocklist, so the account is
+   registered and watched instead of being filtered out.
+2. Capture the full window with X's own search rather than the profile
+   timeline:
+   `https://x.com/search?q=from%3AAditya_Chawla20%20since%3A2026-11-17&f=live`
+   (use the actual `since:` date the user gives; for a 14-day window from
+   today that is two weeks back).
+3. For every hiring post whose text says "apply links in reply", or that has
+   no link at all, open the tweet thread and read the **author's own first or
+   pinned reply**. Add `authorReplies` entries to the captured tweet:
+   `[{ tweetId, text, expandedUrls }]`, where `expandedUrls` holds the resolved
+   destinations, never the `t.co` wrappers.
+4. Keep 2-4 seconds between opens and stop after 15 threads.
+
+`npx jev x-discover --file data/imports/x-<file>.json` then routes each
+destination:
+
+- A fillable ATS (Greenhouse, Lever, Ashby, Workable, Rippling, Dover,
+  SmartRecruiters) goes into `queue.json` for `discover`.
+- Workday, Keka, Zoho, LinkedIn sign-in job links and company portals go into
+  `applications/manual.csv`, where the Apply by Hand screen reads them, with
+  the tweet URL kept as the note so the context is not lost.
+- Hiring tweets, domains and emails go into Cold Outreach.
+
+`applied.csv` must stay at zero rows unless the user sent something.
+
 ## Windows note
 
 On this checkout `.agents/skills` is a plain pointer file containing
