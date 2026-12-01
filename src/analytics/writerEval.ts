@@ -21,7 +21,7 @@ import { researchLead } from "../outreach/harnessResearch.js";
 import { loadOutreach } from "../sources/xDiscover.js";
 import { loadProfile } from "../profile/schema.js";
 import { loadPolicy } from "../run/policy.js";
-import { probeTargets, providerCommand, launchCommand, isSpawnable, providerTimeout, parseJsonLoose, AUTH_PATTERN, QUOTA_PATTERN, defaultWhich, defaultExec } from "../writer/harness.js";
+import { probeTargets, providerCommand, launchCommand, isSpawnable, providerTimeout, parseJsonLoose, parseCodexJsonl, parseOpenCodeJsonl, AUTH_PATTERN, QUOTA_PATTERN, defaultWhich, defaultExec } from "../writer/harness.js";
 import { WRITER_HARNESS } from "../config.js";
 
 export const WriterBenchmark = z.object({
@@ -170,8 +170,11 @@ export async function checkWriterTargets(): Promise<{
   const policy = loadPolicy() ?? undefined;
   const out: { model: string; provider: string; exit: number; ms: number; webSearch: boolean; status: string }[] = [];
   for (const target of probeTargets(policy)) {
-    // The label a person reads is provider/model; an empty model means the account default.
-    const label = target.model ? `${target.provider}/${target.model}` : `${target.provider}/(account default)`;
+    // The label a person reads is provider/model, written once. An OpenCode model id already
+    // carries its own provider, so the prefix is dropped rather than repeated; an empty Codex
+    // model means the account default, which is the point of leaving it empty.
+    const bare = target.model.startsWith(`${target.provider}/`) ? target.model.slice(target.provider.length + 1) : target.model;
+    const label = bare ? `${target.provider}/${bare}` : `${target.provider}/(account default)`;
     const started = Date.now();
     let exit = 0;
     let status = "ok";
@@ -188,7 +191,11 @@ export async function checkWriterTargets(): Promise<{
           if (AUTH_PATTERN.test(stdout)) { status = "authentication error"; exit = 1; }
           else if (QUOTA_PATTERN.test(stdout)) { status = "quota or rate limit"; exit = 1; }
           else {
-            try { parseJsonLoose(stdout); } catch { status = "returned no parseable JSON"; exit = 1; }
+            // Each provider prints its answer differently, so read it the way that provider does.
+            const answer = target.provider === "codex" ? parseCodexJsonl(stdout)
+              : target.provider === "opencode" ? parseOpenCodeJsonl(stdout)
+                : stdout;
+            try { parseJsonLoose(answer); } catch { status = "answered but the JSON was unparseable"; exit = 1; }
           }
         }
       }

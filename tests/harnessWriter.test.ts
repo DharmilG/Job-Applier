@@ -104,9 +104,10 @@ describe("writer harness", () => {
     const command = providerCommand("codex", "fast-model", "fill blanks");
     expect(command?.cmd).toBe("codex");
     expect(command?.args).toEqual([
-      "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
+      "exec", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
       // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt, and a
-      // drafting call explicitly disables web search.
+      // drafting call explicitly disables web search. The sandbox path is one argument, so a
+      // space in it cannot split the command line.
       "--skip-git-repo-check", "--ephemeral", "--json", "-c", "project_doc_max_bytes=0", "-c", "web_search=disabled",
       "-m", "fast-model", "fill blanks",
     ]);

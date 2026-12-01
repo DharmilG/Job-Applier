@@ -57,6 +57,25 @@ export function parseCodexJsonl(stdout: string): string {
   return last || stdout;
 }
 
+/**
+ * `opencode run --format json` emits one JSON object per line, the last of which carries the
+ * text part. Without this, the whole stream looks like one malformed JSON object and a good
+ * answer is thrown away.
+ */
+export function parseOpenCodeJsonl(stdout: string): string {
+  let last = "";
+  for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
+    try {
+      const event = JSON.parse(line) as { part?: { text?: unknown; type?: string }; text?: unknown };
+      const text = typeof event.part?.text === "string" ? event.part.text : typeof event.text === "string" ? event.text : "";
+      if (text.trim()) last = text;
+    } catch {
+      /* a non-JSON line is an event we do not need */
+    }
+  }
+  return last || stdout;
+}
+
 /** Strips markdown fences and returns the first JSON object or array in stdout. */
 export function parseJsonLoose(stdout: string): unknown {
   const cleaned = stdout.replace(/```(?:json)?/gi, "").trim();
@@ -89,7 +108,7 @@ export function providerCommand(
       return {
         cmd: "codex",
         args: [
-          "exec", "-s", "read-only", "-C", WRITER_HARNESS.sandbox,
+          "exec", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
           "--skip-git-repo-check", "--ephemeral", "--json",
           // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt.
           "-c", "project_doc_max_bytes=0",
@@ -318,7 +337,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
         mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
         const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin, verbatim: launch.verbatim });
         if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
-        const raw = id === "codex" ? parseCodexJsonl(stdout) : stdout;
+        const raw = id === "codex" ? parseCodexJsonl(stdout) : id === "opencode" ? parseOpenCodeJsonl(stdout) : stdout;
         const value = call.schema.parse(parseJsonLoose(raw));
         return { ok: true, provider: id, model, value, raw };
       } catch (err) {
