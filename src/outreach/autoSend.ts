@@ -16,7 +16,7 @@ import { COMPOSE_TOKEN_EXPIRED, isComposeTokenError, gmailComposeClient, type Co
 import { JevClient } from "../jev/client.js";
 import { withStore, writeAtomic } from "../util/store.js";
 import { recipientCandidates, verifyOutreachTarget, withRecipient, type MxResolver } from "./verify.js";
-import { evalOutreachDraft } from "./evalDraft.js";
+import { evalOutreachDraft, weakestKevScore } from "./evalDraft.js";
 import { deliver } from "./delivery.js";
 import { draftPlaybook } from "./playbookDraft.js";
 
@@ -99,6 +99,8 @@ export type OutreachRunDeps = {
   }>;
 };
 export type OutreachRunSummary = {
+  /** Leads drafted in manual mode whose quality score fell short, for the person to polish. */
+  manualReview: { id: string; note: string }[];
   mode: "manual" | "auto";
   autoSendEnabled: boolean;
   considered: number;
@@ -123,7 +125,7 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
   const policy = loadPolicy(files.policy);
   const mode: "manual" | "auto" = policy?.mode === "auto" || policy?.mode === "hands_free" ? "auto" : "manual";
   const autoSendEnabled = mode === "auto" && policy?.outreachAutoSend === true;
-  const summary: OutreachRunSummary = { mode, autoSendEnabled, considered: 0, drafted: 0, sent: 0, held: [], skipped: 0 };
+  const summary: OutreachRunSummary = { mode, autoSendEnabled, considered: 0, drafted: 0, sent: 0, held: [], skipped: 0, manualReview: [] };
   const pausesFile = files.pauses ?? PATHS.outreachPauses;
 
   if (autoSendEnabled && !opts.dry) {
@@ -220,9 +222,22 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
     const evalOpts: { now?: Date; outreachFile?: string } = { now: now() };
     if (files.outreach) evalOpts.outreachFile = files.outreach;
     const evaluated = await evalOutreachDraft(entry, profile, jev, evalOpts);
-    if (!evaluated.passed) {
+    // A deterministic failure is unsendable in every mode: the draft never reaches Gmail.
+    if (!evaluated.deterministicPassed) {
       summary.held.push({ id: entry.id, reason: evaluated.reasons.join("; ") || "draft eval failed" });
       continue;
+    }
+    // A Kev-4B shortfall only stops an automatic send. In manual mode the draft is still written
+    // as a Gmail draft for the person to polish before they click Send, and the weakest score
+    // is reported so they know which one to work on.
+    let manualReviewNote = "";
+    if (!evaluated.kevPassed) {
+      if (autoSendEnabled && !opts.dry) {
+        summary.held.push({ id: entry.id, reason: evaluated.kevReasons.join("; ") || "draft quality below the auto-send gate" });
+        continue;
+      }
+      const weakest = weakestKevScore(evaluated.scores);
+      manualReviewNote = `drafted (manual review: ${weakest.label} ${weakest.score.toFixed(2)} below the ${weakest.gate.toFixed(2)} gate)`;
     }
 
     if (autoSendEnabled && !opts.dry) {
@@ -261,6 +276,9 @@ export async function runOutreach(opts: OutreachRunOptions = {}, deps: OutreachR
         summary.sent++;
         sentThisRun++;
         if (verification.email) contacted.add(verification.email);
+      } else if (manualReviewNote) {
+        // A Tier 2 draft in manual mode is a draft the person still has to read before sending.
+        summary.manualReview.push({ id: entry.id, note: manualReviewNote });
       }
     } catch (err) {
       if (isComposeTokenError(err)) {

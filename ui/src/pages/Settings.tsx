@@ -198,7 +198,7 @@ export default function SettingsPage() {
                 <Field label="Reply rate" value={`${Math.round((analytics?.outreach.playbook.byTemplate.initial?.replyRate ?? 0) * 100)}%`} tone="good" />
                 <Field label="Positive / outcome" value={`${Math.round((analytics?.outreach.playbook.byTemplate.initial?.positiveReplyRate ?? 0) * 100)}% / ${Math.round((analytics?.outreach.playbook.byTemplate.initial?.outcomeRate ?? 0) * 100)}%`} tone="dark" />
               </div>
-              <div className="mt-2 text-[10px] text-muted">Draft ready: {analytics?.draftEval ? `${analytics.draftEval.ready}/${analytics.draftEval.evaluated} · ${Math.round(analytics.draftEval.overallReadyRate * 100)}% · auto-send ready ${analytics.draftEval.autoSendReady}` : "no eval run yet"}</div>
+              <div className="mt-2 text-[10px] text-muted">Draft ready: {analytics?.draftEval ? `${analytics.draftEval.manualDraftReady}/${analytics.draftEval.evaluated} · ${Math.round(analytics.draftEval.overallReadyRate * 100)}% · auto-send ready ${analytics.draftEval.autoSendReady}` : "no eval run yet"}</div>
               <div className="mt-2 text-[10px] text-muted">Per template: {Object.entries(analytics?.outreach.playbook.byTemplate ?? {}).map(([k, v]) => `${k} ${v.delivered} · ${Math.round(v.replyRate * 100)}%`).join(" · ") || "no sends recorded yet"}</div>
             </CardContent>
           </Card>

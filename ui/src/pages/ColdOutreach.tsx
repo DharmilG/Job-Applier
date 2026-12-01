@@ -160,7 +160,11 @@ export default function ColdOutreach() {
                       {l.sourceKind !== "x" && <span className="text-[10px] text-muted">{l.sourceKind.replace(/_/g, " ")}</span>}
                       {l.mxStatus === "valid" && <TinyBadge label="MX valid" tone="good" />}
                       {l.mxStatus === "invalid" && <TinyBadge label="MX invalid" tone="warn" />}
-                      {l.draftEval && <TinyBadge label={l.draftEval.passed ? "Eval Pass" : "Eval Hold"} tone={l.draftEval.passed ? "good" : "warn"} />}
+                      {l.draftEval && (l.draftEval.passed
+                        ? <TinyBadge label="Eval Pass" tone="good" />
+                        : l.draftEval.deterministicPassed
+                          ? <TinyBadge label="Draft ready · Review personalization" tone="gray" />
+                          : <TinyBadge label="Eval Hold" tone="warn" />)}
                       {l.status === "bounced" && <TinyBadge label="Bounced" tone="warn" />}
                     </div>
                     <div className="mt-1 text-[11px] text-muted">{l.domain || l.founderHandle} · {l.roleSummary || "no role note"} · follow-ups <span className="font-mono tabular">{l.followUpCount}</span> · updated {date(l.updatedAt)}</div>

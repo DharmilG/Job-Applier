@@ -58,7 +58,9 @@ export function outreachQuality(entries: OutreachEntry[]): OutreachQuality {
   const evaluated = entries.filter((e) => e.draftEval);
   const counts = new Map<string, number>();
   for (const e of evaluated) {
-    if (e.draftEval?.passed) continue;
+    // A deterministic failure is a real blocker and belongs in the rejection counts. A quality
+    // shortfall only asks the person to polish the draft, so it is reported separately.
+    if (e.draftEval?.deterministicPassed) continue;
     for (const reason of e.draftEval?.reasons ?? []) counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
   const topRejections = [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
@@ -108,7 +110,7 @@ export function outreachQuality(entries: OutreachEntry[]): OutreachQuality {
 
   return {
     mxPassRate: checked.length ? checked.filter((e) => e.mxStatus === "valid").length / checked.length : 0,
-    evalPassRate: evaluated.length ? evaluated.filter((e) => e.draftEval?.passed).length / evaluated.length : 0,
+    evalPassRate: evaluated.length ? evaluated.filter((e) => e.draftEval?.deterministicPassed).length / evaluated.length : 0,
     topRejections, bySource,
     playbook: { delivered, byTemplate, bySource: playbookBySource },
   };

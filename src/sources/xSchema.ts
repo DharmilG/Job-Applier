@@ -85,7 +85,14 @@ export const EmailDraft = z.object({
 export type EmailDraft = z.infer<typeof EmailDraft>;
 
 export const DraftEval = z.object({
+  /** True only when every one of the nine checks passes, so it gates auto-send. */
   passed: z.boolean(),
+  /** True only when the eight deterministic checks pass; this is what gates a manual Tier-2 draft. */
+  deterministicPassed: z.boolean().default(false),
+  /** Kev-4B quality verdict, kept separate from the deterministic gates. */
+  kevPassed: z.boolean().default(true),
+  /** Why the Kev-4B quality layer fell short, kept apart from the deterministic reasons. */
+  kevReasons: z.array(z.string()).default([]),
   reasons: z.array(z.string()).default([]),
   scores: z.record(z.string(), z.number()).default({}),
   evaluatedAt: z.string(),

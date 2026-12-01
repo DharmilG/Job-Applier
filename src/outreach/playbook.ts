@@ -57,12 +57,68 @@ export type PlaybookSlots = {
   proofs: ProofSlot[];
   /** A grounded "your work with Python and TypeScript" phrase from public stack evidence. */
   stackPhrase: string;
+  /** A plain-English product phrase drawn from the lead's own research brief. */
+  companyHook: string;
   /** False when the lead names no specific posting, so role templates must not name one. */
   roleKnown: boolean;
   internshipProof: string;
 };
 
 export type RenderedPlaybook = { subject: string; body: string; dmDraft: string; commentDraft: string; template: PlaybookTemplate; incomplete?: boolean };
+
+/** Words in a scraped page that signal the sentence describing what a company actually builds. */
+const PRODUCT_SIGNAL = /\b(platform|product|tool|api|engine|suite|solution|service|checkpoint|model|models|framework|dashboard|workflow|infrastructure|agents?|assistant)\b/i;
+/** UI, cookie and analytics furniture that never describes a product. */
+const PAGE_FURNITURE = /^\s*(log ?in|sign ?up|contact us|home|about|careers|pricing|docs?|blog|menu|skip|loading|subscribe|privacy|terms|cookie|copyright|\d+|[*+]+)\b/i;
+/** A capitalised word that only ever starts navigation, never a product phrase. */
+const NOT_A_START = new Set(["company", "log", "in", "sign", "up", "contact", "us", "home", "about", "careers", "menu", "skip", "loading", "the", "a", "an", "and", "for", "of", "to", "with", "powered", "by", "built", "on", "from", "our", "we", "you", "your", "is", "are", "was", "were"]);
+/** A verb or auxiliary that sits between a company name and its product. */
+const LEAD_VERB = /^.*?\b(is|are|was|were|means|provides|offers|delivers|builds|makes|gives|has|have|helps?)\b\s*(?:a|an|the)?\s*/i;
+
+/**
+ * Pulls a short plain-English product phrase out of the lead's own research brief. The words are
+ * copied verbatim from the company's public page, so the phrase is verified rather than invented,
+ * and an empty string is returned whenever nothing clean can be read.
+ */
+export function verifiedCompanyHook(entry: OutreachEntry): string {
+  const brief = entry.researchBrief;
+  const chunks = [brief?.companySummary ?? "", brief?.productNotes ?? "", brief?.stackHints ?? "", brief?.hiringNotes ?? ""];
+  for (const chunk of chunks) {
+    const sentences = chunk
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\\n|\n|\r/g, " ")
+      .replace(/\s+/g, " ")
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 12 && s.length <= 120);
+    for (const sentence of sentences) {
+      if (PAGE_FURNITURE.test(sentence) || /[\d*]|\(|\)|script|getElementById|document\./i.test(sentence)) continue;
+      const words = sentence.split(" ").filter(Boolean);
+      const signalAt = words.findIndex((w) => PRODUCT_SIGNAL.test(w));
+      if (signalAt < 0) continue;
+      // Walk back to the first capitalised word that is not navigation furniture, so the phrase
+      // starts on the subject rather than in the middle of a sentence.
+      let start = Math.max(0, signalAt - 6);
+      for (let i = signalAt - 1; i >= Math.max(0, signalAt - 6); i--) {
+        const w = words[i]!.replace(/[^A-Za-z']/g, "");
+        if (w && /^[A-Z]/.test(w) && !NOT_A_START.has(w.toLowerCase())) { start = i; break; }
+      }
+      let phrase = words.slice(start, signalAt + 1).join(" ")
+        .replace(/^[\s,.:;*+-]+/, "")
+        .replace(/[\s,.:;*+-]+$/, "");
+      // "Acme is a practical developer platform" reads wrong mid-sentence: drop up to and
+      // including the verb, then restore the article the phrase now needs.
+      const trimmed = phrase.replace(LEAD_VERB, "");
+      if (trimmed !== phrase && trimmed.length >= 6) {
+        phrase = /^[A-Z]/.test(trimmed) ? trimmed : `a ${trimmed}`;
+      }
+      const clean = phrase.replace(/[.,:;*+-]+$/, "").trim();
+      const count = clean.split(/\s+/).filter(Boolean).length;
+      if (count >= 3 && count <= 12 && /^[A-Za-z][A-Za-z0-9 '+#-]*$/.test(clean)) return clean;
+    }
+  }
+  return "";
+}
 
 /** Founder/funded → 1, HR/hiring/email → 2, engineering peer → 3, DM → 5, prior thread → 6. */
 export function pickOutreachTemplate(entry: OutreachEntry, contact?: PublicContact): PlaybookTemplate {
@@ -128,6 +184,7 @@ export function deterministicSlots(entry: OutreachEntry, profile: Profile, conta
     role: entry.roleSummary || ROLE_FALLBACK,
     roleKnown: hasNamedRole(entry),
     stackPhrase,
+    companyHook: verifiedCompanyHook(entry),
     yourName: `${profile.name.first} ${profile.name.last}`.trim(),
     portfolioUrl: profile.links?.portfolio ?? "",
     githubUrl: profile.links?.github ?? "",
@@ -254,7 +311,9 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
       })();
   const [skill1 = "TypeScript", skill2 = "Node.js"] = pair;
   const internship = slots.internshipProof.replace(/[.!?]+$/, "") ? (slots.internshipProof.trim().endsWith(".") ? slots.internshipProof.trim() : `${slots.internshipProof.trim()}.`) : "";
-  const hook = stripNoise(blanks.companyHook).replace(/[.!?]+$/, "");
+  // A hook derived verbatim from the lead's own public pages is preferred over the writer's,
+  // because it cannot drift into a claim nobody can check.
+  const hook = stripNoise(slots.companyHook || blanks.companyHook).replace(/[.!?]+$/, "");
   const reason = stripNoise(blanks.followupReason).replace(/[.!?]+$/, "");
 
   if (template === "dm") {
@@ -299,11 +358,15 @@ export function renderPlaybookOutreach(template: PlaybookTemplate, slots: Playbo
   }
 
   if (template === "referral") {
-    // A grounded company detail keeps the referral genuine instead of templated.
-    const context = hook ? `your work on ${hook}` : (slots.stackPhrase ? `your work on ${slots.stackPhrase}` : "");
-    const openLine = roleKnown
-      ? `I came across the ${role} opening at ${company} and noticed that you work there.`
-      : `I noticed you work on the engineering team at ${company}${context ? ` and I've been following ${context}` : ""}.`;
+    // A verified company hook keeps the referral genuine instead of templated. When the lead
+    // carries no verified hook, the sentence closes cleanly with no trailing clause at all.
+    const openLine = hook
+      ? (roleKnown
+        ? `I came across the ${role} opening at ${company}, noticed that you work there, and I've been following your work on ${hook}.`
+        : `I noticed you work on the engineering team at ${company} and I've been following your work on ${hook}.`)
+      : (roleKnown
+        ? `I came across the ${role} opening at ${company} and noticed that you work there.`
+        : `I noticed you work on the engineering team at ${company}.`);
     const askLine = roleKnown
       ? "Here's my portfolio for context: [PORTFOLIO]. If you think my profile could be a fit, would you be comfortable referring me?"
       : "Here's my portfolio for context: [PORTFOLIO]. If your team is hiring interns or new grad engineers, would you be open to pointing me in the right direction or referring me?";

@@ -118,7 +118,7 @@ export type Analytics = {
   } | null;
   gpu: { tempC: number | null; vramUsedMiB: number | null; vramTotalMiB: number | null; utilPct: number | null; sampledAt: string };
   draftEval: {
-    at: string; evaluated: number; ready: number; autoSendReady: number; passRate: Record<string, number>; overallReadyRate: number;
+    at: string; evaluated: number; manualDraftReady: number; autoSendReady: number; passRate: Record<string, number>; overallReadyRate: number;
     details: { id: string; checks: Record<string, boolean>; failures: string[] }[];
   } | null;
 };
@@ -135,7 +135,7 @@ export type OutreachView = {
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
   mxStatus: string; mxCheckedAt: string;
-  draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  draftEval: { passed: boolean; deterministicPassed: boolean; kevPassed: boolean; kevReasons: string[]; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
   templateUsed: string; writerUsed: string; playbookGate: string;
   rfcMessageId: string;
   funding: FundingView | null;

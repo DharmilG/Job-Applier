@@ -45,6 +45,7 @@ const slots: PlaybookSlots = {
   linkedinUrl: "https://www.linkedin.com/in/asha-mehta/", originalSubject: "Software Engineer at Ascent | Node.js", candidateRole: "full stack developer",
   verifiedSkills: ["TypeScript", "Node.js", "React", "Express.js", "Docker", "PostgreSQL"],
   stackPhrase: "your work with TypeScript and Node.js",
+  companyHook: "",
   roleKnown: true,
   proofs: [
     { id: "composable-ecommerce", name: "Composable E-Commerce Platform", stack: ["TypeScript", "Node.js", "PostgreSQL"], contributionClause: "built the storefront APIs, the order flow and catalog caching that keep the checkout path fast under load", shortResult: "it shipped as a working full-stack platform" },
@@ -324,13 +325,13 @@ describe("eight hard auto-send readiness checks", () => {
     expect(CHECKS).toHaveLength(9);
     expect(Object.keys(summary.passRate)).toHaveLength(9);
     expect(summary.evaluated).toBe(1);
-    expect(summary.autoSendReady).toBeLessThanOrEqual(summary.ready);
+    expect(summary.autoSendReady).toBeLessThanOrEqual(summary.manualDraftReady);
   });
 
   it("holds autoSendReady at zero when no verified Gmail draft exists", () => {
     const good = lead({ draft: renderPlaybookOutreach("role_hiring", slots, blanks) as unknown as OutreachEntry["draft"] });
     const summary = runDraftEval([good], profile);
-    expect(summary.ready).toBe(0);
+    expect(summary.manualDraftReady).toBe(0);
     expect(summary.autoSendReady).toBe(0);
   });
 });

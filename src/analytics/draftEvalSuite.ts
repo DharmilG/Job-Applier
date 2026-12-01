@@ -1,4 +1,10 @@
-/** Seven-check draft & recipient quality eval. Local-only; no sends, no secrets. */
+/** Nine-check draft & recipient quality eval. Local-only; no sends, no secrets.
+ *
+ * Eight of the checks are deterministic: a draft that fails one of them is not a truthful,
+ * complete, well-formed email and never reaches Gmail. The ninth, the Kev-4B quality score,
+ * only decides whether an *automatic* send is allowed; a manual Tier-2 draft is written for
+ * the person to polish even when it falls short.
+ */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { PATHS } from "../config.js";
@@ -17,13 +23,23 @@ export const CHECKS = [
 ] as const;
 export type CheckName = (typeof CHECKS)[number];
 
+/** The eight deterministic checks. Passing all of them is what allows a manual Tier-2 draft. */
+export const DETERMINISTIC_CHECKS = CHECKS.filter((c) => c !== "kev4b_scores");
+/** The quality check. Passing it is what allows an automatic send. */
+export const QUALITY_CHECK: CheckName = "kev4b_scores";
+
 export const DraftEvalDetail = z.object({
   id: z.string(), checks: z.record(z.enum(CHECKS), z.boolean()), failures: z.array(z.string()),
 });
 export const DraftEvalSummary = z.object({
-  at: z.string(), evaluated: z.number().int(), ready: z.number().int(),
+  at: z.string(), evaluated: z.number().int(),
+  /** Drafts that cleared all eight deterministic checks, so a manual Gmail draft may be made. */
+  manualDraftReady: z.number().int(),
+  /** Drafts that cleared all nine checks and hold a verified Gmail draft, so a send may proceed. */
   autoSendReady: z.number().int(),
-  passRate: z.record(z.enum(CHECKS), z.number()), overallReadyRate: z.number(), details: z.array(DraftEvalDetail),
+  passRate: z.record(z.enum(CHECKS), z.number()),
+  overallReadyRate: z.number(),
+  details: z.array(DraftEvalDetail),
 });
 export type DraftEvalSummary = z.infer<typeof DraftEvalSummary>;
 
@@ -97,12 +113,14 @@ export function runDraftEval(entries: OutreachEntry[], profile: Profile, now = n
     details.push({ id: entry.id, checks, failures });
   }
   const evaluated = details.length;
-  // autoSendReady needs a verified Gmail draft AND every one of the nine checks.
+  // A manual Tier-2 draft is allowed as soon as all eight deterministic checks pass, so the
+  // Kev-4B score and the presence of a Gmail draft are deliberately not part of this count.
+  const manualDraftReady = details.filter((d) => DETERMINISTIC_CHECKS.every((c) => d.checks[c])).length;
   const autoSendReady = details.filter((d) => CHECKS.every((c) => d.checks[c])
     && !d.failures.some((f) => /no verified Gmail draft/i.test(f))).length;
   const passRate = Object.fromEntries(CHECKS.map((c) => [c, evaluated ? details.filter((d) => d.checks[c]).length / evaluated : 0])) as Record<CheckName, number>;
-  const ready = details.filter((d) => CHECKS.every((c) => d.checks[c])).length;
-  return { at: now.toISOString(), evaluated, ready, autoSendReady, passRate, overallReadyRate: evaluated ? ready / evaluated : 0, details };
+  const deterministicRate = evaluated ? manualDraftReady / evaluated : 0;
+  return { at: now.toISOString(), evaluated, manualDraftReady, autoSendReady, passRate, overallReadyRate: deterministicRate, details };
 }
 
 export function loadDraftEvalRuns(file = PATHS.draftEvalRuns): DraftEvalSummary[] {
@@ -124,7 +142,7 @@ export function saveDraftEvalRun(summary: DraftEvalSummary, file = PATHS.draftEv
 export function formatDraftEval(s: DraftEvalSummary): string {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
   return [
-    `Draft eval: ${s.evaluated} drafted · ${s.ready} ready (${pct(s.overallReadyRate)}) · ${s.autoSendReady} auto-send ready`,
+    `Draft eval: ${s.evaluated} drafted · ${s.manualDraftReady} manual-draft ready (8 deterministic checks) · ${s.autoSendReady} auto-send ready (all 9 checks + Kev-4B)`,
     ...CHECKS.map((c) => `  ${c}: ${pct(s.passRate[c])}`),
     ...s.details.filter((d) => d.failures.length).slice(0, 5).map((d) => `  ${d.id}: ${d.failures.slice(0, 3).join("; ")}`),
   ].join("\n");

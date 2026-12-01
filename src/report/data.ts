@@ -29,7 +29,7 @@ export type OutreachView = {
   researchBrief: string; resumeVariant: string; draftSubject: string; draftBody: string; draftApproved: boolean;
   sendStatus: string; followUpCount: number; lastContactedAt: string; threadId: string;
   mxStatus: string; mxCheckedAt: string;
-  draftEval: { passed: boolean; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
+  draftEval: { passed: boolean; deterministicPassed: boolean; kevPassed: boolean; kevReasons: string[]; reasons: string[]; scores: Record<string, number>; evaluatedAt: string } | null;
   templateUsed: string; writerUsed: string; playbookGate: string;
   rfcMessageId: string;
   funding: FundingInfo | null;
@@ -96,7 +96,9 @@ export function buildOutreach(file = PATHS.outreach, sort: OutreachSort = "score
       mxStatus: e.mxStatus ?? "unchecked", mxCheckedAt: e.mxCheckedAt ?? "",
       draftEval: e.draftEval ?? null, rfcMessageId: e.rfcMessageId ?? "",
       templateUsed: e.draft?.templateUsed ?? "", writerUsed: e.draft?.writerUsed ?? "",
-      playbookGate: !e.draft ? "no draft" : e.draftEval ? (e.draftEval.passed ? "pass" : "hold") : "pending",
+      // A deterministic failure is unsendable in every mode; a quality shortfall is only a review
+      // flag, because in manual mode the draft still goes to Gmail for the person to polish.
+      playbookGate: !e.draft ? "no draft" : e.draftEval ? (e.draftEval.passed ? "pass" : e.draftEval.deterministicPassed ? "review" : "hold") : "pending",
       funding: e.funding ?? null,
       followUps: e.followUps.map((f) => ({ sentAt: f.sentAt, subject: f.subject, deliveryTier: f.deliveryTier, ...(f.messageId ? { messageId: f.messageId } : {}), ...(f.threadId ? { threadId: f.threadId } : {}) })),
       roleSummary: e.roleSummary, score: e.score ?? 0, status: e.status,

@@ -427,7 +427,7 @@ program
       console.log(`  ${source}: ${row.total} leads · replied ${row.replies} (${Math.round(row.replyRate * 100)}%) · bounced ${row.bounced} (${Math.round(row.bounceRate * 100)}%)`);
     }
     console.log(a.draftEval
-      ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.ready} ready (${Math.round(a.draftEval.overallReadyRate * 100)}%) · ${a.draftEval.autoSendReady} auto-send ready (9 checks)`
+      ? `Draft eval: ${a.draftEval.evaluated} drafted · ${a.draftEval.manualDraftReady} manual-draft ready (8 checks) · ${a.draftEval.autoSendReady} auto-send ready (all 9 checks)`
       : "Draft eval: no run yet (npx jev eval --drafts)");
   });
 
@@ -798,6 +798,7 @@ program
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
       console.log(`${summary.mode}${summary.autoSendEnabled ? " (auto-send on)" : " (draft only)"}: ${summary.considered} considered, ${summary.drafted} drafted, ${summary.sent} sent, ${summary.held.length} held.`);
       for (const h of summary.held) console.log(`  held ${h.id}: ${h.reason}`);
+      for (const r of summary.manualReview) console.log(`  ${r.id}: ${r.note}`);
       if (summary.paused) console.log(`PAUSED: ${summary.paused}`);
       return;
     }

@@ -166,10 +166,13 @@ describe("role-less phrasing never reads as a placeholder", () => {
     expect(r.body).toContain("I came across the Backend Engineer opening at Acme");
   });
 
-  it("grounds the referral in the public stack when no hook exists", () => {
+  it("closes the sentence cleanly when no verified hook exists", () => {
     const entry = lead({ company: "Acme", roleSummary: "", sourceKind: "manual_domain", email: "vinayak@acme.invalid", techStack: ["Python", "TypeScript"] });
     const r = renderPlaybookOutreach("referral", slotsFor(entry), blanks({ companyHook: "" }));
-    expect(r.body).toContain("your work with Python and TypeScript");
+    expect(r.body).toContain("I noticed you work on the engineering team at Acme.");
+    expect(r.body).not.toContain("your work on");
+    expect(r.body).not.toContain("stackPhrase");
+    expect(r.body).not.toMatch(/\s(and|,)\s*\./);
   });
 });
 
