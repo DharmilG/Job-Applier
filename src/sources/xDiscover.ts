@@ -149,6 +149,15 @@ export function allTweetLinks(tweet: CapturedTweet): string[] {
   return [...tweet.expandedUrls, ...tweet.authorReplies.flatMap((r) => r.expandedUrls)];
 }
 
+/**
+ * The destinations of a hiring tweet that a person must apply to by hand: a LinkedIn sign-in
+ * job page, a company portal or a bespoke form. Both the parent's links and the author's
+ * replies are searched, because that is where aggregators hide them.
+ */
+export function handOnlyLinks(tweet: CapturedTweet): string[] {
+  return [...new Set(allTweetLinks(tweet))].filter((u) => isHandOnlyDestination(u));
+}
+
 /** ATS hosts the tool can fill a form on without a sign-in wall. */
 const FILLABLE_ATS = /greenhouse\.io$|lever\.co$|ashbyhq\.com$|workable\.com$|smartrecruiters\.com$|myworkdayjobs\.com$|keka\.com$|zohorecruit\.com$|dover\.io$|rippling\.com$/i;
 /** Destinations that always require the person: a sign-in wall or a bespoke portal. */
@@ -263,7 +272,8 @@ export function recordHandOnly(url: string, tweet: CapturedTweet): void {
   row["Role / Title"] = title;
   row["Job Link"] = link;
   row.ATS = atsFromUrl(link);
-  row["App. Status"] = "login_required";
+  // The status column is read back as a human word, not the status key.
+  row["App. Status"] = "Sign-in needed";
   row["Skip Reason"] = `LinkedIn sign-in or company portal: apply by hand. Tweet: ${tweet.tweetUrl}`;
   row["Job ID"] = jobId(link);
   row.Source = "x-discover";
@@ -309,6 +319,13 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
         const ok = await enqueue(route.url);
         if (ok) summary.ats.push(route.url);
         else summary.skipped++;
+        continue;
+      }
+      // An aggregator's parent tweet often links nowhere, with every apply link in its own
+      // first reply. Those links are all still destinations and are routed individually.
+      const handOnly = handOnlyLinks(tweet);
+      if (handOnly.length) {
+        for (const url of handOnly) recordHandOnly(url, tweet);
         continue;
       }
       const score = deps.score ? await deps.score(tweet)
