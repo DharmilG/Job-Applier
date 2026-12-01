@@ -14,7 +14,9 @@ import type { OutreachEntry } from "../sources/xSchema.js";
 import type { Policy } from "../run/policy.js";
 import { AUTO_SEND_KEV_GATE } from "../outreach/evalDraft.js";
 import { playbookProblems } from "../outreach/playbookEval.js";
-import { evalTagLine, hasEvalTag, pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots } from "../outreach/playbook.js";
+import { evalTagLine, hasEvalTag, pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, PlaybookBlanksSchema, type PlaybookBlanks } from "../outreach/playbook.js";
+import { pickDynamicStackAndProject } from "../outreach/techStack.js";
+import { writeWithFallback } from "../writer/harness.js";
 import { researchLead } from "../outreach/harnessResearch.js";
 import { loadOutreach } from "../sources/xDiscover.js";
 import { loadProfile } from "../profile/schema.js";
@@ -72,21 +74,74 @@ export type WriterEvalDeps = {
   models: { provider: string; model: string }[];
 };
 
-/** The real draft call: render the lead's playbook and append the eval footer. */
+/**
+ * The real draft call: ask the model for its playbook blanks, render the template around them,
+ * and append the eval footer. The template renders in code no matter what the model answers, so
+ * every model is compared on the same structure and only its choices differ.
+ */
 export const defaultDraftCall = async (
   entry: OutreachEntry,
   model: string,
 ): Promise<{ subject: string; body: string; ms: number; model: string }> => {
   const started = Date.now();
-  const policy = loadPolicy();
-  const rendered = renderPlaybookOutreach(
-    pickOutreachTemplate(entry),
-    deterministicSlots(entry, loadProfile()),
-    { companyName: entry.company ?? "", roleTitle: "", projectId: "", skillPair: ["", ""], companyHook: "", followupReason: "", dmBlanks: { hookLine: "", skillLine: "" }, commentDraft: "" },
-  );
-  void policy;
-  return { subject: rendered.subject, body: `${rendered.body}\n\n${evalTagLine("local", model)}`, ms: Date.now() - started, model };
+  const policy = loadPolicy() ?? undefined;
+  const profile = loadProfile();
+  const template = pickOutreachTemplate(entry);
+  const slots = deterministicSlots(entry, profile);
+  const [provider] = model.split("/");
+  const outcome = await writeWithFallback({
+    prompt: buildDraftPrompt(entry, template, slots),
+    schema: PlaybookBlanksSchema,
+    policy,
+    meta: { purpose: "log", jobId: entry.id },
+  });
+  const blanks = outcome.ok
+    ? (outcome.value as PlaybookBlanks)
+    : PlaybookBlanksSchema.parse({});
+  const rendered = renderPlaybookOutreach(template, slots, {
+    ...blanks,
+    // The stack and project are resolved in code from public evidence, never by the writer.
+    projectId: pickDynamicStackAndProject(entry, profile).projectId,
+    skillPair: pickDynamicStackAndProject(entry, profile).skillPair as [string, string],
+  });
+  void provider;
+  return {
+    subject: rendered.subject,
+    body: `${rendered.body}\n\n${evalTagLine("local", model)}`,
+    ms: Date.now() - started,
+    model,
+  };
 };
+
+/** The prompt the model answers: which hook, which project, which skills. */
+function buildDraftPrompt(entry: OutreachEntry, template: string, slots: { name: string; proofs: { id: string }[]; verifiedSkills: string[]; role: string }): string {
+  return JSON.stringify({
+    task: `Fill the outreach playbook blanks for a ${template} email as JSON. Reply with one JSON object and nothing else.`,
+    outputShape: {
+      companyName: "clean proper-cased company name",
+      roleTitle: "clean engineering title, 2-5 words",
+      projectId: `exact id from ${JSON.stringify(slots.proofs.map((p) => p.id))}`,
+      skillPair: ["two skills from verifiedSkills"],
+      companyHook: "6-14 word plain-English product phrase, or empty for a template that needs none",
+      followupReason: "6-14 word genuine reason, or empty",
+      dmBlanks: { hookLine: "", skillLine: "" },
+      commentDraft: "",
+    },
+    rules: [
+      "Never invent a project, tool, metric, employer or company fact.",
+      "companyName and roleTitle are clean words only: no URLs, no '#', no '{' '}', no '...', no 'as a'.",
+      "Keep acronyms such as AI, ML, SaaS, ERP and API uppercase.",
+      "No em-dashes, no greetings, no sign-offs, no markdown fences.",
+    ],
+    companyFacts: {
+      company: slots.name,
+      role: slots.role,
+      detectedTechStack: entry.techStack ?? [],
+      posting: entry.roleSummary,
+      researchBrief: entry.researchBrief ?? null,
+    },
+  });
+}
 
 /** The real research call: one cached web-research harness call for the lead. */
 export const defaultResearchCall = async (
