@@ -145,7 +145,10 @@ export function launchCommand(resolved: string, args: string[]): { cmd: string; 
   if (/\.ps1$/i.test(resolved)) return { cmd: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolved, ...args], verbatim: false };
   if (/\.(cmd|bat)$/i.test(resolved)) {
     const program = resolved.replace(/\\/g, "/");
-    const line = [`"${program}"`, ...args.map((a) => a.replace(/"/g, '""'))].join(" ");
+    // An argument holding a space is one argv element only when it is quoted inside the line,
+    // which is what a path like E:\Jev job applier\... needs; a double quote is doubled either way.
+    const parts = args.map((a) => (/[ ]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a.replace(/"/g, '""')));
+    const line = [`"${program}"`, ...parts].join(" ");
     return { cmd: "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
   }
   return { cmd: resolved, args, verbatim: false };

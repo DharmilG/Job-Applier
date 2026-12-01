@@ -51,8 +51,9 @@ describe("writer harness", () => {
     expect(bat.verbatim).toBe(true);
     // One outer pair around: quoted program path with forward slashes, then bare args with
 // every double quote doubled.
-    const expectedLine = "\"" + "\"C:/tools/agy.cmd\"" + " " + "-p=Return JSON {\"\"ok\"\":true}" + "\"";
+    const expectedLine = "\"" + "\"C:/tools/agy.cmd\"" + " " + "\"-p=Return JSON {\"\"ok\"\":true}\"" + "\"";
     expect(bat.args).toEqual(["/d", "/s", "/c", expectedLine]);
+    expect(launchCommand("C:/tools/agy.cmd", ["--version"]).args[3]).toBe("\"\"C:/tools/agy.cmd\" --version\"");
     expect(launchCommand("C:/tools/agy.exe", ["-p"])).toEqual({ cmd: "C:/tools/agy.exe", args: ["-p"], verbatim: false });
     expect(isSpawnable("C:/tools/agy.ps1")).toBe(true);
     expect(isSpawnable(null)).toBe(false);
