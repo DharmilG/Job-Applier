@@ -34,7 +34,7 @@ describe("freebuff removal and graceful policy migration", () => {
   it("no longer lists freebuff as a provider", () => {
     expect(WRITER_PROVIDER_IDS).not.toContain("freebuff");
     expect(WRITER_MODELS_DEFAULT.freebuff).toBeUndefined();
-    expect(WRITER_PROVIDER_IDS).toEqual(["opencode", "codex", "antigravity", "local", "human"]);
+    expect(WRITER_PROVIDER_IDS).toEqual(["codex", "antigravity", "opencode", "local", "human"]);
   });
 
   it("folds an old policy's freebuff entry into opencode instead of failing", () => {
@@ -85,14 +85,15 @@ describe("the OpenCode model cascade", () => {
     expect(models.indexOf("nvidia/stepfun-ai/step-5-preview")).toBeGreaterThan(models.indexOf("opencode/deepseek-v4.1-flash-free"));
   });
 
-  it("probes each OpenCode model plus codex (account default) and antigravity", () => {
+  it("probes codex (account default), antigravity, the OpenCode cascade and local", () => {
     // The shipped default chain is the full provider list; a policy may narrow it.
     const defaults = probeTargets(undefined);
     expect(defaults.map((t) => t.model)).toEqual([
+      // An empty Codex model means the account default, which is the point.
+      "", "gemini-4-hydrogen-low",
       "opencode/beam-free", "opencode/deepseek-v4.1-flash-free",
       "nvidia/stepfun-ai/step-5-preview", "opencode/hy4-flash-free",
-      // An empty Codex model means the account default, which is the point.
-      "", "gemini-4-hydrogen-low", "kev-4b",
+      "kev-4b",
     ]);
     expect(defaults.filter((t) => t.provider === "codex")).toEqual([{ provider: "codex", model: "" }]);
     const policy = loadPolicy();
@@ -105,14 +106,15 @@ describe("the OpenCode model cascade", () => {
 });
 
 describe("verified provider invocations", () => {
-  it("omits codex -m when the model is empty, so the account default is used", () => {
+  it("omits codex -m when the model is empty, and reads the prompt from stdin", () => {
     const cmd = providerCommand("codex", "", "Return JSON {\"ok\":true}");
     expect(cmd?.args).not.toContain("-m");
     expect(cmd?.args).toContain("--json");
     expect(cmd?.args).toContain("--ephemeral");
     expect(cmd?.args).toContain("--skip-git-repo-check");
+    expect(cmd?.stdin).toBe("Return JSON {\"ok\":true}");
     // The prompt itself is never an argv the shell has to parse.
-    expect(cmd?.args.at(-1)).toBe("Return JSON {\"ok\":true}");
+    expect(cmd?.args.join(" ")).not.toContain("Return JSON");
   });
 
   it("passes -m when a codex model is named", () => {
@@ -373,24 +375,26 @@ describe("the writer benchmark", () => {
     expect(withModel).toContain("80%");
   });
 
-  it("scores a draft through the same gates a live draft faces", () => {
+  it("scores the draft it is given, through the same gates a live draft faces", async () => {
     const body = `Hi Acme team,\nI came across the Backend Engineer opportunity at Acme and wanted to reach out directly.\n\nI'm a full stack developer with hands-on experience in TypeScript and Node.js. I've worked on Composable E-Commerce Platform, where I built the storefront APIs, the order flow and catalog caching that keep the checkout path fast under load. Most recently, I interned as a backend engineer at Opal Works, building and maintaining production web services.\n\nAre you still considering candidates for this position? I'd love to be considered.\n\nThanks,\nDharmil Gajjar`;
     const clean = lead({
       draft: { subject: "Backend Engineer at Acme", body, kind: "initial", createdAt: "", approved: false },
       draftEval: { passed: true, deterministicPassed: true, kevPassed: true, kevReasons: [], reasons: [], scores: { is_personalized_to_company: 0.6, matches_candidate_stack: 0.7, sounds_like_spam_or_template: 0.1, professional_and_concise: 0.9 }, evaluatedAt: "" },
     });
-    expect(scoreDraft(clean, profile).pass).toBe(true);
-    // A quality shortfall or an eval footer both stop the draft being counted ready.
+    // The benchmark scores the draft the sweep rendered, not the one stored on the lead.
+    expect((await scoreDraft({ subject: "Backend Engineer at Acme", body, kind: "initial" }, clean, profile)).pass).toBe(true);
+    // A quality shortfall stops the draft being counted ready.
     const weak = lead({
       draft: { subject: "Backend Engineer at Acme", body, kind: "initial", createdAt: "", approved: false },
       draftEval: { passed: false, deterministicPassed: true, kevPassed: false, kevReasons: [], reasons: [], scores: { is_personalized_to_company: 0.3, matches_candidate_stack: 0.7, sounds_like_spam_or_template: 0.1, professional_and_concise: 0.9 }, evaluatedAt: "" },
     });
-    expect(scoreDraft(weak, profile).pass).toBe(false);
+    expect((await scoreDraft({ subject: "Backend Engineer at Acme", body, kind: "initial" }, weak, profile)).pass).toBe(false);
     const tagged = lead({
       draft: { subject: "Backend Engineer at Acme", body: `${body}\n\n${evalTagLine("codex/gpt-6-luna", "opencode/beam-free")}`, kind: "initial", createdAt: "", approved: false },
       draftEval: clean.draftEval,
     });
-    expect(scoreDraft(tagged, profile).pass).toBe(false);
+    // The eval footer is a send gate, not a quality one, so a tagged draft still scores.
+    expect((await scoreDraft({ subject: "Backend Engineer at Acme", body: tagged.draft!.body, kind: "initial" }, tagged, profile)).pass).toBe(true);
   });
 });
 

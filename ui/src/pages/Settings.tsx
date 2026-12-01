@@ -94,7 +94,7 @@ export default function SettingsPage() {
         <Card>
           <CardHeader><CardTitle>Writer provider chain</CardTitle></CardHeader>
           <CardContent className="divide-y divide-hairline px-0 py-0">
-            {(writers.length ? writers : ["opencode", "codex", "antigravity", "local", "human"].map((id) => ({
+            {(writers.length ? writers : ["codex", "antigravity", "opencode", "local", "human"].map((id) => ({
               id, installed: false, enabled: true, model: "", coolingDown: false,
             }))).map((w) => (
               <div key={w.id} className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
@@ -225,7 +225,7 @@ export default function SettingsPage() {
                 </div>
                 {(analytics?.writerEval?.models ?? []).map((m) => (
                   <div key={m.provider + "/" + m.model} className="mt-0.5 grid grid-cols-[1.6fr_repeat(8,1fr)] gap-1 text-[10px] tabular">
-                    <span className="truncate font-mono">{m.provider}/{m.model}</span>
+                    <span className="truncate font-mono">{m.model.startsWith(`${m.provider}/`) ? m.model : `${m.provider}/${m.model || "(account default)"}`}</span>
                     <span>{m.drafts}/5</span>
                     <span>{Math.round(m.passRate * 100)}%</span>
                     <span>{m.autoSendReady}/5</span>

@@ -62,6 +62,10 @@ export async function researchLead(
     /** Set false for offline tests so no CLI is launched. */
     allowHarness?: boolean;
     chosenEmail?: string;
+    /** A per-call deadline override, so a benchmark never inherits the production timeout. */
+    timeoutMs?: number;
+    /** Pins the harness call to one provider, so a comparison row is that provider's answer. */
+    pin?: { provider: import("../writer/harness.js").WriterProviderId; model: string } | undefined;
   } = {},
 ): Promise<ResearchFinding> {
   const now = (opts.now ?? (() => new Date()))();
@@ -80,7 +84,7 @@ export async function researchLead(
     RESEARCH_SCHEMA_DESCRIPTION,
   ].join("\n");
 
-  const outcome = await writeWithFallback({ prompt, schema: ResearchResult, policy: opts.policy, webSearch: true, meta: { purpose: "log", jobId: entry.id } });
+  const outcome = await writeWithFallback({ prompt, schema: ResearchResult, policy: opts.policy, webSearch: true, meta: { purpose: "log", jobId: entry.id }, timeoutMs: opts.timeoutMs, pin: opts.pin });
   if (outcome.ok) {
     try {
       const result = validateResearch(outcome.value);

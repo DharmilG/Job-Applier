@@ -33,6 +33,16 @@ describe("India and remote parsers", () => {
     expect(jobs.some((j) => j.title === "Backend Engineering Intern")).toBe(true);
   });
 
+  it("keeps a company's name out of a markdown link and out of a raw hostname", () => {
+    const jobs = parseReadmeTable(fixture("india-readme.md"), "test-india");
+    // "**[Example Startup](https://example.invalid/c)**" is the name, never the link.
+    expect(jobs[0]?.company).toBe("Example Startup");
+    for (const j of jobs) {
+      expect(j.company).not.toMatch(/https?:\/\//);
+      expect(j.company).not.toMatch(/\[|\]|\(|\)/);
+    }
+  });
+
   it("loads a seeded target file", () => {
     const targets = loadTargets();
     expect(targets.boards.some((b) => b.slug === "cloudsek")).toBe(true);

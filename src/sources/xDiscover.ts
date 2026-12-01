@@ -20,6 +20,77 @@ const ATS_HOST = /(greenhouse|lever\.co|ashbyhq|workable\.com|rippling|bamboohr|
 const EMAIL = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/;
 const DM = /\b(dm|message|inbox) me\b/i;
 
+/** A company name out of a URL: the host label minus the Workday/ATS prefix and the TLD. */
+export function companyFromUrl(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    const label = host.split(".")[0] ?? "";
+    const stripped = label.replace(/^(wd\d+|jobs?|careers?|apply|myworkdayjobs)$/i, "") || label;
+    const clean = stripped.replace(/[-_]+/g, " ").trim();
+    if (!clean || /^\d+$/.test(clean)) return "";
+    return clean.replace(/(^|\s)([a-z])/g, (_m, p1: string, p2: string) => p1 + p2.toUpperCase());
+  } catch {
+    return "";
+  }
+}
+
+/** A short role title out of an ATS path or a page URL, never the whole posting. */
+export function roleFromUrl(url: string): string {
+  try {
+    const segs = new URL(url).pathname.split("/").filter(Boolean);
+    // Workday paths put the location and the role in the same segments; a role segment has a
+    // role word, and a location segment is a city, country or region name.
+    const ROLE_WORD = /intern|engineer|developer|manager|designer|analyst|scientist|architect|lead|specialist|coordinator|recruiter|associate|director|executive|technician|consultant|accountant|writer|editor|support|administrator|officer/i;
+    const PLACE = /^(?:en-us|en-gb|external|careers?|jobs?|jobdetails|apply|job|india|gurgaon|bengaluru|bangalore|mumbai|pune|delhi|ncr|remote|hybrid|usa|uk|apac|global|worldwide|hyderabad|chennai|kolkata|ahmedabad|gandhinagar|jaipur|indore|noida|west|east|new|south|north|city|state|province|region)$/i;
+    const slugOf = (seg: string): string => (/^[a-z0-9]+(?:[-_][a-z0-9]+){1,}$/i.test(seg) ? seg : "");
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const seg = segs[i]!;
+      const slug = slugOf(seg);
+      if (!slug || PLACE.test(slug)) continue;
+      const words = slug.split(/[-_]/).map((w) => w.replace(/[^A-Za-z0-9+#.]/g, "")).filter(Boolean);
+      if (!words.some((w) => ROLE_WORD.test(w))) continue;
+      // A binding code like R20784 or a year prefixes the real title: take the run of words
+      // from the first role word to the last one, so the title reads as a role, not a slug.
+      const from = words.findIndex((w) => ROLE_WORD.test(w));
+      const to = words.map((w) => ROLE_WORD.test(w)).lastIndexOf(true);
+      const title = words.slice(from, to + 1).slice(0, 6);
+      if (title.length < 2) continue;
+      const cap = title.map((w) => (w.length > 3 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toUpperCase())).join(" ");
+      if (cap.length >= 6 && cap.length <= 60) return cap;
+    }
+    // A slug with no role word is still better than a hostname, unless every word is a place.
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const slug = slugOf(segs[i]!);
+      if (!slug) continue;
+      const words = slug.split(/[-_]/).filter(Boolean);
+      if (words.length < 2 || words.length > 5) continue;
+      // "India-Gurgaon" is a location, not a title.
+      if (words.every((w) => PLACE.test(w))) continue;
+      const cap = words.map((w) => (w.length > 3 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toUpperCase())).join(" ");
+      if (cap.length >= 6 && cap.length <= 60) return cap;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+/** The concise company and role a tweet + its apply link actually describe. */
+export function tweetLeadTitle(tweet: { text?: string | undefined; company?: string | undefined }, url = ""): { company: string; role: string } {
+  const text = (tweet.text ?? "").trim();
+  // "MKS: Computer Science Engineer Intern | Gurugram on-site | Undergrads"
+  const named = /^\W*(?:[•\d\s]*)([A-Z][A-Za-z0-9&.\- ]{2,30})\s*[:\-–]\s*([A-Z][A-Za-z0-9+#.\- ]{3,60}?)(?:\s*\||\s{2,}|$)/m.exec(text);
+  const fromText = named ? { company: named[1]!.trim(), role: named[2]!.replace(/[\s|,\-–]+$/, "").trim() } : { company: "", role: "" };
+  const fromUrl = { company: companyFromUrl(url), role: roleFromUrl(url) };
+  // The tweet names the employer best; the link's own slug describes the one job it points at.
+  const company = fromText.company || tweet.company?.trim() || fromUrl.company;
+  const role = fromUrl.role || fromText.role;
+  return {
+    company: (company || "Unknown company").slice(0, 60),
+    role: (role || "Open role").slice(0, 60),
+  };
+}
+
 /** x.com and twitter.com are one site; tracking query strings are not part of a tweet's identity. */
 export function canonicalTweetUrl(url: string): string {
   try {
@@ -191,10 +262,11 @@ export type XDiscoverDeps = {
   score?: ((tweet: CapturedTweet) => Promise<number>) | undefined;
 };
 
-function stubJob(url: string, source: string): Job {
-  const name = new URL(url).hostname.replace(/^www\./, "");
+function stubJob(url: string, source: string, tweet?: CapturedTweet): Job {
+  const lead = tweet ? tweetLeadTitle(tweet, url) : { company: "", role: "" };
+  const name = lead.company || new URL(url).hostname.replace(/^www\./, "");
   return {
-    id: jobId(canonicalUrl(url)), source, company: name, title: "Role from X discovery",
+    id: jobId(canonicalUrl(url)), source, company: name, title: lead.role || "Role from X discovery",
     url: canonicalUrl(url), ats: atsFromUrl(url), locations: [], postedAt: null,
     terms: [], sponsorship: "unknown", degrees: [], category: null,
   };
@@ -261,8 +333,9 @@ export type ManualRow = { company: string; title: string; url: string; reason: s
  * with a left-for-you status is what makes a hand-only link reach the person.
  */
 export function recordHandOnly(url: string, tweet: CapturedTweet): void {
-  const company = tweet.company ?? tweet.authorHandle.replace(/^@/, "");
-  const title = (tweet.text.split(/\n/)[0] ?? "Role from X discovery").slice(0, 120);
+  const lead = tweetLeadTitle(tweet, url);
+  const company = lead.company;
+  const title = lead.role;
   const rows = loadRows();
   const link = canonicalUrl(url);
   // One row per destination, so the same link found twice does not appear twice.
@@ -288,10 +361,12 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
   const summary: XSummary = { scanned: 0, ats: [], outreach: [], skipped: 0, accounts: 0 };
   const queueEntries = loadQueue().entries;
   const known = new Set(queueEntries.map((e) => jobId(e.job.url)));
+  // The tweet being routed is threaded through the queue stub so the title is the real one.
+  let currentTweet: CapturedTweet | undefined;
   const enqueue = deps.enqueue ?? (async (url: string) => {
     const id = jobId(canonicalUrl(url));
     if (known.has(id)) return false;
-    const entry = { ...entryFor(stubJob(url, "x-discover"), null, "from X discovery; not rated"), status: "queued" as const, statusReason: "from X discovery; not rated" };
+    const entry = { ...entryFor(stubJob(url, "x-discover", currentTweet), null, "from X discovery; not rated"), status: "queued" as const, statusReason: "from X discovery; not rated" };
     mutateQueue((q) => { q.entries = [entry, ...q.entries.filter((e) => e.job.id !== id)]; });
     return true;
   });
@@ -302,6 +377,7 @@ export async function discoverX(deps: XDiscoverDeps = {}): Promise<XSummary> {
       if (seen.has(id)) { summary.skipped++; continue; }
       seen.add(id);
       summary.scanned++;
+      currentTweet = tweet;
       // A curated account the person chose keeps its registration even when the blocklist
       // would otherwise treat it as a reposter.
       const curated = isCuratedSource(tweet.authorHandle, deps.watchlistFile);

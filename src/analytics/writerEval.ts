@@ -7,16 +7,19 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { PATHS } from "../config.js";
+import { PATHS, WRITER_PROVIDER_IDS } from "../config.js";
 import { withStore } from "../util/store.js";
 import type { Profile } from "../profile/schema.js";
 import type { OutreachEntry } from "../sources/xSchema.js";
 import type { Policy } from "../run/policy.js";
 import { AUTO_SEND_KEV_GATE } from "../outreach/evalDraft.js";
-import { playbookProblems } from "../outreach/playbookEval.js";
-import { evalTagLine, hasEvalTag, pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, PlaybookBlanksSchema, type PlaybookBlanks } from "../outreach/playbook.js";
+import { playbookProblems, scrubPlaybook, targetContext, TEMPLATE_VOCABULARY } from "../outreach/playbookEval.js";
+import { checkDraft } from "../outreach/draftEmail.js";
+import { noul } from "../jev/questions.js";
+import { evalTagLine, pickOutreachTemplate, renderPlaybookOutreach, deterministicSlots, PlaybookBlanksSchema, type PlaybookBlanks } from "../outreach/playbook.js";
 import { pickDynamicStackAndProject } from "../outreach/techStack.js";
 import { writeWithFallback } from "../writer/harness.js";
+import type { WriterProviderId } from "../writer/harness.js";
 import { researchLead } from "../outreach/harnessResearch.js";
 import { loadOutreach } from "../sources/xDiscover.js";
 import { loadProfile } from "../profile/schema.js";
@@ -65,9 +68,9 @@ export type WriterEvalDeps = {
   policy?: Policy | undefined;
   cooldowns?: ModelCooldowns;
   /** A real draft call; injected by tests. */
-  draft?: (entry: OutreachEntry, model: string) => Promise<{ subject: string; body: string; ms: number; model: string }>;
+  draft?: (entry: OutreachEntry, model: string, timeoutMs?: number) => Promise<{ subject: string; body: string; ms: number; model: string }>;
   /** A real research call; injected by tests. */
-  research?: (entry: OutreachEntry, model: string) => Promise<{
+  research?: (entry: OutreachEntry, model: string, timeoutMs?: number) => Promise<{
     found: boolean; citedUrls: number; ms: number;
     companyFound: boolean; recipientNameFound: boolean; techStackFound: boolean;
   }>;
@@ -82,32 +85,37 @@ export type WriterEvalDeps = {
 export const defaultDraftCall = async (
   entry: OutreachEntry,
   model: string,
+  timeoutMs = DEFAULT_DRAFT_TIMEOUT_MS,
 ): Promise<{ subject: string; body: string; ms: number; model: string }> => {
   const started = Date.now();
   const policy = loadPolicy() ?? undefined;
   const profile = loadProfile();
   const template = pickOutreachTemplate(entry);
   const slots = deterministicSlots(entry, profile);
-  const [provider] = model.split("/");
   const outcome = await writeWithFallback({
     prompt: buildDraftPrompt(entry, template, slots),
     schema: PlaybookBlanksSchema,
     policy,
     meta: { purpose: "log", jobId: entry.id },
+    // A benchmark never inherits the production 240s antigravity allowance.
+    timeoutMs,
+    // The row must be this model's own answer, not whichever provider answered first.
+    pin: pinOf(model),
   });
-  const blanks = outcome.ok
-    ? (outcome.value as PlaybookBlanks)
-    : PlaybookBlanksSchema.parse({});
+  // A model that did not answer is a failed row, not a row with empty blanks: the sweep has
+  // to be able to show which model is silent rather than crediting it with a template.
+  if (!outcome.ok) throw new Error(`${model} did not answer: ${outcome.reason}`);
+  const blanks = outcome.value as PlaybookBlanks;
   const rendered = renderPlaybookOutreach(template, slots, {
     ...blanks,
     // The stack and project are resolved in code from public evidence, never by the writer.
     projectId: pickDynamicStackAndProject(entry, profile).projectId,
     skillPair: pickDynamicStackAndProject(entry, profile).skillPair as [string, string],
   });
-  void provider;
   return {
     subject: rendered.subject,
-    body: `${rendered.body}\n\n${evalTagLine("local", model)}`,
+    // An empty model part is Codex's account default, which reads better than a trailing slash.
+    body: `${rendered.body}\n\n${evalTagLine("local", model.endsWith("/") ? `${model}(account default)` : model)}`,
     ms: Date.now() - started,
     model,
   };
@@ -143,13 +151,26 @@ function buildDraftPrompt(entry: OutreachEntry, template: string, slots: { name:
   });
 }
 
+/**
+ * Splits a `provider/model` label into the pin a benchmark row needs. Codex's account default
+ * is an empty model, which is exactly what the empty string after the slash means.
+ */
+const pinOf = (label: string): { provider: WriterProviderId; model: string } | undefined => {
+  const slash = label.indexOf("/");
+  if (slash <= 0) return undefined;
+  const provider = label.slice(0, slash);
+  if (!(WRITER_PROVIDER_IDS as readonly string[]).includes(provider)) return undefined;
+  return { provider: provider as WriterProviderId, model: label.slice(slash + 1) };
+};
+
 /** The real research call: one cached web-research harness call for the lead. */
 export const defaultResearchCall = async (
   entry: OutreachEntry,
   model: string,
+  timeoutMs = DEFAULT_RESEARCH_TIMEOUT_MS,
 ): Promise<{ found: boolean; citedUrls: number; ms: number; companyFound: boolean; recipientNameFound: boolean; techStackFound: boolean }> => {
   const started = Date.now();
-  const finding = await researchLead(entry, loadProfile(), { policy: loadPolicy() ?? undefined, allowHarness: true });
+  const finding = await researchLead(entry, loadProfile(), { policy: loadPolicy() ?? undefined, allowHarness: true, timeoutMs, pin: pinOf(model) });
   return {
     found: !!(finding.companySummary || finding.productHook),
     citedUrls: finding.sourceUrls.length,
@@ -173,8 +194,7 @@ export async function checkWriterTargets(): Promise<{
     // The label a person reads is provider/model, written once. An OpenCode model id already
     // carries its own provider, so the prefix is dropped rather than repeated; an empty Codex
     // model means the account default, which is the point of leaving it empty.
-    const bare = target.model.startsWith(`${target.provider}/`) ? target.model.slice(target.provider.length + 1) : target.model;
-    const label = bare ? `${target.provider}/${bare}` : `${target.provider}/(account default)`;
+    const label = benchmarkLabel(target);
     const started = Date.now();
     let exit = 0;
     let status = "ok";
@@ -187,7 +207,7 @@ export async function checkWriterTargets(): Promise<{
         else {
           const launch = launchCommand(found, command.args);
           mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-          const stdout = await defaultExec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(target.provider), verbatim: launch.verbatim });
+          const stdout = await defaultExec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(target.provider), verbatim: launch.verbatim, stdin: command.stdin });
           if (AUTH_PATTERN.test(stdout)) { status = "authentication error"; exit = 1; }
           else if (QUOTA_PATTERN.test(stdout)) { status = "quota or rate limit"; exit = 1; }
           else {
@@ -242,12 +262,21 @@ export function rankBenchmarks(rows: WriterBenchmark[]): WriterBenchmark[] {
     || a.p50LatencyMs - b.p50LatencyMs);
 }
 
+/**
+ * A `provider/model` label for a benchmark row. An OpenCode model already carries its provider,
+ * so the prefix is dropped rather than repeated; an empty Codex model is the account default.
+ */
+export const benchmarkLabel = (row: { provider: string; model: string }): string => {
+  const bare = row.model.startsWith(`${row.provider}/`) ? row.model.slice(row.provider.length + 1) : row.model;
+  return bare ? `${row.provider}/${bare}` : `${row.provider}/(account default)`;
+};
+
 /** The human-readable benchmark table `npx jev eval --writers` prints. */
 export function formatWriterEval(summary: WriterEvalSummary): string {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
   const num = (n: number) => n.toFixed(2);
   const rows = rankBenchmarks(summary.models).map((m) => [
-    m.provider + "/" + m.model,
+    benchmarkLabel(m),
     `${m.drafts}/5`,
     pct(m.passRate),
     `${m.autoSendReady}/5`,
@@ -266,7 +295,7 @@ export function formatWriterEval(summary: WriterEvalSummary): string {
   const research = summary.models.filter((m) => m.research);
   const researchLines = research.length
     ? ["", "Research comparison", ...research.map((m) => [
-      `${m.provider}/${m.model}`,
+      benchmarkLabel(m),
       `company=${m.research!.companyFound ? "yes" : "no"}`,
       `recipient=${m.research!.recipientNameFound ? "yes" : "no"}`,
       `stack=${m.research!.techStackFound ? "yes" : "no"}`,
@@ -280,7 +309,8 @@ export function formatWriterEval(summary: WriterEvalSummary): string {
 /** Writes the side-by-side samples to a file the person can read, and the metrics to a jsonl. */
 export function saveWriterEval(summary: WriterEvalSummary, file = PATHS.writerEval, samplesFile = PATHS.writerEvalSamples): void {
   withStore(() => {
-    mkdirSync(PATHS.runs, { recursive: true });
+    mkdirSync(file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"))), { recursive: true });
+    mkdirSync(samplesFile.slice(0, Math.max(samplesFile.lastIndexOf("/"), samplesFile.lastIndexOf("\\"))), { recursive: true });
     appendFileSync(file, `${JSON.stringify(summary.models)}\n`);
     const body = summary.samples.flatMap((s) => [
       `## ${s.company} (${s.id})`,
@@ -305,32 +335,119 @@ function writeSamples(file: string, body: string): void {
   appendFileSync(file, `\n\n${body.replace(/# Writer evaluation samples.*\n/, "")}`);
 }
 
+/**
+ * The models of the latest benchmark, one row per model. Every step of a sweep appends a line to
+ * the record, so the *last* line is the finished run; taking them all would show the dashboard
+ * one row per step instead of one row per model.
+ */
 export function loadWriterEval(file = PATHS.writerEval): WriterBenchmark[] {
   if (!existsSync(file)) return [];
   try {
-    return readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean)
-      .flatMap((line) => {
-        const parsed = z.array(WriterBenchmark).safeParse(JSON.parse(line));
-        return parsed.success ? parsed.data : [];
-      });
+    const lines = readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
+    for (const line of [...lines].reverse()) {
+      const parsed = z.array(WriterBenchmark).safeParse(JSON.parse(line));
+      if (parsed.success && parsed.data.length) return rankBenchmarks(parsed.data);
+    }
+    return [];
   } catch { return []; }
 }
 
 /** Scores one rendered draft through the same nine checks a live draft would face. */
-export function scoreDraft(entry: OutreachEntry, profile: Profile): { pass: boolean; scores: Record<string, number> } {
-  const problems = playbookProblems(entry.draft!, profile, entry);
-  const stored = entry.draftEval;
-  const deterministic = problems.length === 0
-    && (stored?.deterministicPassed ?? stored?.passed ?? false)
-    && !hasEvalTag(`${entry.draft!.subject}\n${entry.draft!.body}`);
+/**
+ * Scores the draft this sweep produced, not the draft stored on the lead: comparing models
+ * means scoring each model's own answer. The deterministic layer is computed here; the quality
+ * layer is asked only when a decision model was handed in, and the eval footer tag is a send
+ * gate rather than a quality one, so it is deliberately ignored.
+ */
+export async function scoreDraft(
+  draft: { subject: string; body: string; kind: "initial" | "followup" },
+  entry: OutreachEntry,
+  profile: Profile,
+  jev?: { decide: (input: unknown, questions: unknown, purpose: string) => Promise<Record<string, { type: string; noul?: number } | undefined>> } | null,
+): Promise<{ pass: boolean; scores: Record<string, number>; reasons: string[] }> {
+  const reasons: string[] = [];
+  const body = withoutEvalFooter(draft.body);
+  const draftForGates = { subject: draft.subject, body, kind: draft.kind };
+  const deterministicPassed = ((): boolean => {
+    if (!draft.subject.trim() || !body.trim()) { reasons.push("draft is missing a subject or body"); return false; }
+    try {
+      checkDraft({ subject: draft.subject, body: scrubPlaybook(body) }, profile, draft.kind, { funding: entry.funding, brief: entry.researchBrief, extra: [...targetContext(entry), ...TEMPLATE_VOCABULARY] });
+    } catch (err) { reasons.push(err instanceof Error ? err.message : String(err)); }
+    reasons.push(...playbookProblems(draftForGates, profile, entry));
+    return reasons.length === 0;
+  })();
+
+  const scores: Record<string, number> = {};
+  if (deterministicPassed && jev) {
+    try {
+      const answers = await jev.decide({
+        draft: { subject: draft.subject, body, kind: draft.kind },
+        researchBrief: entry.researchBrief ? JSON.stringify(entry.researchBrief) : "",
+        candidateSummary: profile.summary,
+      }, QUALITY_QUESTIONS, `writer-eval:${entry.id}`);
+      if (Object.values(answers).some((a) => a?.type === "refusal")) reasons.push("the decision model refused a quality question");
+      else for (const [key, answer] of Object.entries(answers)) if (answer?.type === "noul" && typeof answer.noul === "number") scores[key] = answer.noul;
+    } catch (err) { reasons.push(err instanceof Error ? err.message : String(err)); }
+  } else if (!deterministicPassed) {
+    // The quality question is never asked when the truth gates fail.
+    reasons.push("the deterministic gates failed, so no quality score was taken");
+  } else {
+    Object.assign(scores, entry.draftEval?.scores ?? {});
+  }
+
   const gate = AUTO_SEND_KEV_GATE;
-  const scores = stored?.scores ?? {};
   const quality = (scores.is_personalized_to_company ?? 0) >= gate.personalizationMin
     && (scores.matches_candidate_stack ?? 0) >= gate.stackMin
     && (scores.sounds_like_spam_or_template ?? 1) <= gate.spamMax
     && (scores.professional_and_concise ?? 0) >= gate.professionalMin;
-  return { pass: deterministic && quality, scores };
+  return { pass: deterministicPassed && quality, scores, reasons };
 }
+
+/** Default per-call deadlines for the benchmark sweep, deliberately far below production. */
+export const DEFAULT_DRAFT_TIMEOUT_MS = 45_000;
+export const DEFAULT_RESEARCH_TIMEOUT_MS = 75_000;
+
+/**
+ * The eval footer is stripped before the gates look at a benchmark draft. `playbookEval` rejects
+ * a footer by design, so that a tagged draft can never be sent; the footer is not part of the
+ * email, and leaving it in would make every benchmark draft fail its own truth gates.
+ */
+const withoutEvalFooter = (body: string): string => body.replace(/\n*\[EVAL \|[^\n]*\]\s*$/, "").trim();
+
+/** The four quality questions, asked once per rendered draft when a decision model is handed in. */
+const QUALITY_QUESTIONS = {
+  is_personalized_to_company: noul("Does this email refer to the target company's own product, role or research in a specific way?", {
+    true: "It names a concrete company fact from the brief or posting", false: "It reads like the same note sent to any company",
+  }),
+  matches_candidate_stack: noul("Does this email mention a skill or project the candidate actually has, without inventing one?", {
+    true: "It matches the candidate facts provided", false: "It claims skills or experience not in the candidate facts",
+  }),
+  sounds_like_spam_or_template: noul("Does this email read like spam, a mass template, or empty hype?", {
+    true: "Generic hype, pressure, or bulk-mail phrasing", false: "Specific, plain and human",
+  }),
+  professional_and_concise: noul("Is the email professional, concise and free of pushy or manipulative language?", {
+    true: "Short, polite and concrete", false: "Pushy, vague, too long or unprofessional",
+  }),
+};
+
+export type WriterBenchmarkProgress = {
+  /** 1-based step index within the sweep. */
+  step: number;
+  /** Total steps in the sweep, for the `[n/total]` prefix. */
+  total: number;
+  lead: string;
+  phase: "research" | "draft";
+  /** The provider id, carried so a partial flush can name the row it belongs to. */
+  provider: string;
+  /** The display label, `provider/model`, which is what the progress line prints. */
+  model: string;
+  /** The model as the policy names it, so a partial flush can match the real benchmark row. */
+  rawModel: string;
+  ms: number;
+  ok: boolean;
+  /** A short reason when the step failed, so the log is never silently empty. */
+  detail?: string;
+};
 
 /**
  * Runs the whole benchmark: every enabled model drafts the same leads, and optionally codex and
@@ -338,78 +455,137 @@ export function scoreDraft(entry: OutreachEntry, profile: Profile): { pass: bool
  *
  * No email is sent and no Gmail draft is created: each draft is rendered locally, carries the
  * eval footer tag that `playbookEval` and `delivery` reject, and is written to a local file.
+ *
+ * Progress is streamed and flushed after every step, so an interrupted run still leaves its
+ * partial results on disk rather than losing the whole sweep.
  */
 export async function runWriterBenchmark(opts: {
   count?: number;
   research?: boolean;
   now?: () => Date;
   profile?: Profile;
+  /** Comma-separated provider or provider/model filter; empty means every configured target. */
+  models?: string;
+  /** Per-call deadline for drafting, in seconds. */
+  timeout?: number;
+  /** Called after each step so the CLI can print a live line. */
+  onProgress?: (p: WriterBenchmarkProgress) => void;
+  /** Where the sweep writes. Defaults to the real data/runs record; a test points it at a temp dir. */
+  metricsFile?: string;
+  samplesFile?: string;
+  /** The decision model that judges each rendered draft. Absent in a test. */
+  jev?: { decide: (input: unknown, questions: unknown, purpose: string) => Promise<Record<string, { type: string; noul?: number } | undefined>> } | null;
+  /** Injected by tests; the real defaults call the writer chain. */
+  deps?: Pick<WriterEvalDeps, "draft" | "research">;
 } = {}): Promise<WriterEvalSummary> {
   const now = (opts.now ?? (() => new Date()))();
   const profile = opts.profile ?? loadProfile();
   const policy = loadPolicy() ?? undefined;
+  const draftTimeoutMs = Math.max(5, opts.timeout ?? DEFAULT_DRAFT_TIMEOUT_MS / 1000) * 1000;
+  const researchTimeoutMs = Math.max(5, Math.round(DEFAULT_RESEARCH_TIMEOUT_MS / 1000)) * 1000;
   const leads = pickBenchmarkLeads(loadOutreach().entries, opts.count ?? 5);
-  const targets = probeTargets(policy);
+  const wanted = (opts.models ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const all = probeTargets(policy);
+  const matches = (t: { provider: string; model: string }, want: string): boolean => {
+    const provider = t.provider.toLowerCase();
+    const model = t.model.toLowerCase();
+    const full = `${provider}/${model}`;
+    return full === want || provider === want || (model.length > 0 && (model === want || model.endsWith(`/${want}`) || full.includes(want)));
+  };
+  const targets = wanted.length ? all.filter((t) => wanted.some((w) => matches(t, w))) : all;
   const deps: WriterEvalDeps = {
     now: opts.now ?? (() => new Date()), profile, policy, models: targets,
-    draft: defaultDraftCall, research: defaultResearchCall,
+    draft: opts.deps?.draft ?? defaultDraftCall,
+    research: opts.deps?.research ?? defaultResearchCall,
   };
 
   const benchmarks: WriterBenchmark[] = [];
   const samples: WriterEvalSummary["samples"] = leads.map((l) => ({ id: l.id, company: l.company ?? l.domain ?? l.id, drafts: [] }));
+  // The research sweep only runs on the providers that can search the web.
+  const researchTargets = opts.research ? targets.filter((t) => t.provider === "codex" || t.provider === "antigravity") : [];
+  const total = targets.length * leads.length + researchTargets.length * leads.length;
+  let step = 0;
+  const report = (p: Omit<WriterBenchmarkProgress, "step" | "total">) => {
+    step += 1;
+    const full: WriterBenchmarkProgress = { ...p, step, total };
+    opts.onProgress?.(full);
+    // Each step is persisted as it lands, so a partial sweep is never lost.
+    try {
+      const row = emptyBenchmark(p.provider, p.rawModel);
+      const known = benchmarks.find((b) => b.provider === row.provider && b.model === row.model);
+      saveWriterEval({ at: now.toISOString(), models: rankBenchmarks([...benchmarks.filter((b) => b !== known), known ? known : row]), samples }, opts.metricsFile, opts.samplesFile);
+    } catch { /* a partial flush is best effort */ }
+  };
 
   for (const target of targets) {
-    const rows: { entry: OutreachEntry; ms: number; subject: string; body: string }[] = [];
+    const rows: { entry: OutreachEntry; ms: number; subject: string; body: string; scored: { pass: boolean; scores: Record<string, number>; reasons: string[] } }[] = [];
     for (const entry of leads) {
+      const name = leadName(entry);
       try {
-        const made = await deps.draft!(entry, `${target.provider}/${target.model}`);
-        rows.push({ entry, ms: made.ms, subject: made.subject, body: made.body });
+        const made = await deps.draft!(entry, `${target.provider}/${target.model}`, draftTimeoutMs);
         const sample = samples.find((s) => s.id === entry.id);
-        sample?.drafts.push({ model: `${target.provider}/${target.model}`, subject: made.subject, body: made.body, evalTag: evalTagLine("local", `${target.provider}/${target.model}`) });
-      } catch {
-        /* a model that cannot answer simply has fewer drafts; the ranking reflects it */
+        sample?.drafts.push({ model: benchmarkLabel(target), subject: made.subject, body: made.body, evalTag: evalTagLine("local", benchmarkLabel(target)) });
+        // Scored here, so the line a reader sees is the verdict on this model's own draft.
+        const scored = await scoreDraft({ subject: made.subject, body: made.body, kind: entry.draft?.kind ?? "initial" }, entry, profile, opts.jev);
+        rows.push({ entry, ms: made.ms, subject: made.subject, body: made.body, scored });
+        report({ lead: name, phase: "draft", provider: target.provider, model: benchmarkLabel(target), rawModel: target.model, ms: made.ms, ok: scored.pass, detail: scored.pass ? "pass" : (scored.reasons[0] ?? "failed a check").slice(0, 80) });
+      } catch (err) {
+        report({ lead: name, phase: "draft", provider: target.provider, model: benchmarkLabel(target), rawModel: target.model, ms: draftTimeoutMs, ok: false, detail: String(err instanceof Error ? err.message : err).slice(0, 80) });
       }
     }
-    const scored = rows.map((r) => scoreDraft(r.entry, profile));
     benchmarks.push({
       model: target.model, provider: target.provider,
       drafts: rows.length,
-      passRate: rows.length ? scored.filter((s) => s.pass).length / rows.length : 0,
-      autoSendReady: scored.filter((s) => s.pass).length,
-      avgPersonalization: mean(rows.map((r, i) => scored[i]!.scores.is_personalized_to_company ?? 0)),
-      avgStack: mean(rows.map((r, i) => scored[i]!.scores.matches_candidate_stack ?? 0)),
-      avgSpam: mean(rows.map((r, i) => scored[i]!.scores.sounds_like_spam_or_template ?? 1)),
-      avgProfessional: mean(rows.map((r, i) => scored[i]!.scores.professional_and_concise ?? 0)),
+      passRate: rows.length ? rows.filter((r) => r.scored.pass).length / rows.length : 0,
+      autoSendReady: rows.filter((r) => r.scored.pass).length,
+      avgPersonalization: mean(rows.map((r) => r.scored.scores.is_personalized_to_company ?? 0)),
+      avgStack: mean(rows.map((r) => r.scored.scores.matches_candidate_stack ?? 0)),
+      avgSpam: mean(rows.map((r) => r.scored.scores.sounds_like_spam_or_template ?? 1)),
+      avgProfessional: mean(rows.map((r) => r.scored.scores.professional_and_concise ?? 0)),
       p50LatencyMs: percentile(rows.map((r) => r.ms), 0.5),
     });
   }
 
   if (opts.research) {
-    const researchTargets = targets.filter((t) => t.provider === "codex" || t.provider === "antigravity");
     for (const target of researchTargets) {
-      // Research both models on the same leads without either overwriting the other.
-      const found = await Promise.all(leads.map(async (entry) => {
-        try { return await deps.research!(entry, `${target.provider}/${target.model}`); } catch { return null; }
-      }));
-      const ok = found.filter((f): f is NonNullable<typeof f> => !!f);
-      const row = benchmarks.find((b) => b.provider === target.provider);
-      if (row) {
-        row.research = {
-          companyFound: ok.some((f) => f.companyFound),
-          recipientNameFound: ok.some((f) => f.recipientNameFound),
-          techStackFound: ok.some((f) => f.techStackFound),
-          citedUrls: ok.reduce((n, f) => n + f.citedUrls, 0),
-          latencyMs: ok.length ? mean(ok.map((f) => f.ms)) : 0,
-        };
+      // Both research models read the same leads without either overwriting the other.
+      for (const entry of leads) {
+        const name = leadName(entry);
+        try {
+          const found = await deps.research!(entry, `${target.provider}/${target.model}`, researchTimeoutMs);
+          const row = benchmarks.find((b) => b.provider === target.provider) ?? {
+            model: target.model, provider: target.provider, drafts: 0, passRate: 0, autoSendReady: 0,
+            avgPersonalization: 0, avgStack: 0, avgSpam: 1, avgProfessional: 0, p50LatencyMs: 0,
+          };
+          const merged = row.research ?? { companyFound: false, recipientNameFound: false, techStackFound: false, citedUrls: 0, latencyMs: 0 };
+          row.research = {
+            companyFound: merged.companyFound || found.companyFound,
+            recipientNameFound: merged.recipientNameFound || found.recipientNameFound,
+            techStackFound: merged.techStackFound || found.techStackFound,
+            citedUrls: merged.citedUrls + found.citedUrls,
+            latencyMs: Math.round((merged.latencyMs + found.ms) / 2),
+          };
+          if (!benchmarks.includes(row)) benchmarks.push(row);
+          report({ lead: name, phase: "research", provider: target.provider, model: benchmarkLabel(target), rawModel: target.model, ms: found.ms, ok: found.found, detail: found.found ? "found" : "no hook" });
+        } catch (err) {
+          report({ lead: name, phase: "research", provider: target.provider, model: benchmarkLabel(target), rawModel: target.model, ms: researchTimeoutMs, ok: false, detail: String(err instanceof Error ? err.message : err).slice(0, 80) });
+        }
       }
     }
   }
 
   const summary: WriterEvalSummary = { at: now.toISOString(), models: rankBenchmarks(benchmarks), samples };
-  saveWriterEval(summary);
+  saveWriterEval(summary, opts.metricsFile, opts.samplesFile);
   return summary;
 }
 
+const leadName = (entry: OutreachEntry): string => (entry.company ?? entry.domain ?? entry.id).slice(0, 24);
+
+/** A placeholder row so a partial flush still shows which model was being benchmarked. */
+const emptyBenchmark = (provider: string, model: string): WriterBenchmark => ({
+  model, provider, drafts: 0, passRate: 0, autoSendReady: 0,
+  avgPersonalization: 0, avgStack: 0, avgSpam: 1, avgProfessional: 0, p50LatencyMs: 0,
+});
 const mean = (xs: number[]): number => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const percentile = (xs: number[], p: number): number => {
   if (!xs.length) return 0;

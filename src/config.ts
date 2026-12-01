@@ -698,13 +698,14 @@ export const DRAFT_EVAL_LOCAL = {
   professionalMin: 0.70,
 } as const;
 
-/** Ordered, individually toggleable stateless CLI writer chain. No secret lives here. */
 /**
- * The writer providers, in default order. `freebuff` was removed: it has no headless mode and
- * launched an interactive TUI, which only produced hangs and timeouts. An old policy file that
- * still names it is migrated away rather than rejected (see WRITER_CHAIN_DEFAULT).
+ * The writer providers, in default order: the account-default ChatGPT plan first (no key, no
+ * quota), then agy, then the free OpenCode cascade, then the local model, then the human.
+ * `freebuff` was removed: it has no headless mode and launched an interactive TUI, which only
+ * produced hangs and timeouts. An old policy file that still names it is migrated away rather
+ * than rejected.
  */
-export const WRITER_PROVIDER_IDS = ["opencode", "codex", "antigravity", "local", "human"] as const;
+export const WRITER_PROVIDER_IDS = ["codex", "antigravity", "opencode", "local", "human"] as const;
 /** Providers a policy file may still name from an earlier version, mapped to their replacement. */
 export const RETIRED_PROVIDERS: Record<string, string> = { freebuff: "opencode" };
 export const WRITER_CHAIN_DEFAULT = [...WRITER_PROVIDER_IDS];

@@ -27,6 +27,16 @@ export type WriterCall = {
   meta?: { purpose?: "log" | "resolve" | "tailor"; jobId?: string } | undefined;
   /** A research call gets web search; a drafting call must not. */
   webSearch?: boolean | undefined;
+  /**
+   * A per-call deadline override. A benchmark sweep must never inherit the production 240s
+   * antigravity allowance, or one slow model costs the whole run its window.
+   */
+  timeoutMs?: number | undefined;
+  /**
+   * Pins one call to one provider and model. A benchmark that leaves this out would credit
+   * whichever model answered first with the whole sweep, so a row must name its own model.
+   */
+  pin?: { provider: WriterProviderId; model: string } | undefined;
 };
 export type ProviderError = { provider: WriterProviderId; reason: string };
 export type WriterOutcome =
@@ -98,31 +108,33 @@ export function providerCommand(
   id: WriterProviderId,
   model: string,
   prompt: string,
-  opts: { webSearch?: boolean | undefined } = {},
+  opts: { webSearch?: boolean | undefined; timeoutMs?: number | undefined } = {},
 ): { cmd: string; args: string[]; stdin?: string } | null {
   switch (id) {
     case "codex":
-      // Verified with `codex exec --help` (v0.172.0): read-only sandbox, explicit cwd, no repo needed,
-      // no persisted sessions, JSONL events on stdout. --add-dir and bypass flags are never used.
-      // An empty model omits -m so Codex uses the account default and a provider rename is harmless.
+      // Verified with `codex exec --help` (v0.172.0) and a live run: `codex exec -` reads the prompt
+      // from stdin, which is how a multi-line prompt travels. On Windows a command line is capped at
+      // 8,191 characters and `cmd /c` cannot carry a newline or a quote, so passing the prompt as an
+      // argument is what silently wedged the benchmark.
       return {
         cmd: "codex",
         args: [
-          "exec", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
+          "exec", "-", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
           "--skip-git-repo-check", "--ephemeral", "--json",
           // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt.
           "-c", "project_doc_max_bytes=0",
           ...(opts.webSearch ? [] : ["-c", "web_search=disabled"]),
           ...(model ? ["-m", model] : []),
-          prompt,
         ],
+        stdin: prompt,
       };
     case "antigravity":
       // Verified: `-p=<prompt>` must be one argument; --print-timeout takes a Go duration string.
       // --agent is deliberately never passed: agy v1.5.17+ multiplies custom-agent quota by four.
+      // --print-timeout mirrors the caller's deadline so agy does not outlive it.
       return {
         cmd: "agy",
-        args: ["--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(WRITER_HARNESS.agyTimeoutMs / 1000)}s`, `-p=${prompt}`],
+        args: ["--sandbox", "--output-format", "json", "--model", model, "--print-timeout", `${Math.ceil(providerTimeout("antigravity", opts.timeoutMs) / 1000)}s`, `-p=${prompt}`],
       };
     case "opencode":
       // Verified: `opencode run --format json --model provider/model <message>`.
@@ -187,13 +199,22 @@ export const defaultWhich = async (cmd: string): Promise<string | null> => {
   }
 };
 
-/** agy needs longer for a full playbook prompt; the other CLIs stay at the default. */
-export const providerTimeout = (id: WriterProviderId): number => id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs;
+/**
+ * agy needs longer for a full playbook prompt; the other CLIs stay at the default. A caller may
+ * override the deadline for its own call, which is how a benchmark bounds every model the same.
+ */
+export const providerTimeout = (id: WriterProviderId, overrideMs?: number): number =>
+  overrideMs && overrideMs > 0 ? overrideMs : (id === "antigravity" ? WRITER_HARNESS.agyTimeoutMs : WRITER_HARNESS.timeoutMs);
 
 /**
  * Runs one provider command. `opts.verbatim` is set for a `cmd /s /c` line, whose argument is
  * already quoted exactly as the program must receive it, so Node must not quote it again;
  * `execFile` ignores that flag, so the call is made with `spawn`, which honours it.
+ *
+ * The timeout is a hard deadline, not a suggestion. On Windows a `.cmd` shim is a *grandchild*
+ * of the `cmd /c` we spawn, so killing our own child leaves the real CLI running with the pipes
+ * still open and `close` never fires. The whole tree is killed, the streams destroyed, and the
+ * promise settled, so a wedged provider can never hang a caller.
  */
 export const defaultExec: NonNullable<WriterDeps["exec"]> = (cmd, args, opts) =>
   new Promise<string>((resolve, reject) => {
@@ -203,24 +224,40 @@ export const defaultExec: NonNullable<WriterDeps["exec"]> = (cmd, args, opts) =>
     });
     let out = "";
     let err = "";
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const killTree = (): void => {
+      if (process.platform === "win32" && child.pid) {
+        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", env: childEnv(), windowsHide: true }).on("error", () => undefined);
+      }
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      // Dropping the streams is what lets a killed grandchild actually release the pipes.
+      try { child.stdout?.destroy(); } catch { /* not open */ }
+      try { child.stderr?.destroy(); } catch { /* not open */ }
+      try { child.stdin?.destroy(); } catch { /* not open */ }
+    };
     const timer = setTimeout(() => {
-      // Behind `cmd /c` the command is a grandchild, which ending cmd alone would leave running.
-      if (opts.verbatim && child.pid) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", env: childEnv(), windowsHide: true }).on("error", () => undefined);
-      child.kill("SIGKILL");
-      reject(new Error(`the writer did not answer in ${Math.round(opts.timeoutMs / 1000)}s`));
+      killTree();
+      finish(() => reject(new Error(`the writer did not answer in ${Math.round(opts.timeoutMs / 1000)}s`)));
     }, opts.timeoutMs);
+    // stdin is never left dangling: a CLI waiting on EOF would block forever.
     if (opts.stdin) child.stdin.end(opts.stdin);
     else child.stdin.end();
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`${e.message} :: ${err.slice(0, 160)}`)); });
+    child.on("error", (e) => { clearTimeout(timer); killTree(); finish(() => reject(new Error(`${e.message} :: ${err.slice(0, 160)}`))); });
     child.on("close", () => {
       clearTimeout(timer);
       // A CLI that exits non-zero prints why on stderr; that is the reason a reader needs.
       const detail = err.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 3);
-      if (detail && detail.length > 0 && !out.trim()) reject(new Error(`Command failed: ${detail.slice(0, 160)}`));
-      else if (detail) resolve(`${out}\n${err}`.trim());
-      else resolve(out);
+      if (detail && detail.length > 0 && !out.trim()) finish(() => reject(new Error(`Command failed: ${detail.slice(0, 160)}`)));
+      else if (detail) finish(() => resolve(`${out}\n${err}`.trim()));
+      else finish(() => resolve(out));
     });
   });
 
@@ -298,6 +335,8 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
   };
 
   for (const id of chainOf(policy)) {
+    // A pinned call runs exactly one provider, whatever else the chain would try.
+    if (call.pin && id !== call.pin.provider) continue;
     if (!gate(policy, id)) { note(id, `${id} is switched off`); continue; }
     const until = cooldowns.get(id) ?? 0;
     if (until > now().getTime()) { note(id, `${id} is cooling down`); continue; }
@@ -325,6 +364,8 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
     // moves on. A model switched off in policy keeps its quota and is skipped without a call.
     const models = id === "opencode" ? opencodeModelsOf(policy) : [singleModelOf(policy, id)];
     for (const model of models) {
+      // A pinned call runs exactly one model, even inside a provider's own cascade.
+      if (call.pin && model !== call.pin.model) continue;
       const cooling = cooldowns.get(`${id}:${model}`) ?? 0;
       if (cooling > now().getTime()) { note(id, `${id}/${model} is cooling down`); continue; }
       const command = providerCommand(id, model, call.prompt, { webSearch: call.webSearch });
@@ -338,7 +379,7 @@ export async function writeWithFallback(call: WriterCall, deps: WriterDeps = {})
       const launch = launchCommand(found, command.args);
       try {
         mkdirSync(WRITER_HARNESS.sandbox, { recursive: true });
-        const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id), stdin: command.stdin, verbatim: launch.verbatim });
+        const stdout = await exec(launch.cmd, launch.args, { cwd: WRITER_HARNESS.sandbox, timeoutMs: providerTimeout(id, call.timeoutMs), stdin: command.stdin, verbatim: launch.verbatim });
         if (AUTH_PATTERN.test(stdout)) throw new Error(`${id} authentication error; continuing without interactive login`);
         const raw = id === "codex" ? parseCodexJsonl(stdout) : id === "opencode" ? parseOpenCodeJsonl(stdout) : stdout;
         const value = call.schema.parse(parseJsonLoose(raw));

@@ -408,9 +408,25 @@ program
   .option("--writers", "benchmark every enabled writer model on 5 diverse leads (no sends, no drafts)")
   .option("--count <n>", "with --writers: how many leads to benchmark (default 5)", int)
   .option("--research", "with --writers: also compare codex and antigravity research on the same leads")
-  .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean; writers?: boolean; count?: number; research?: boolean }) => {
+  .option("--models <list>", "with --writers: comma-separated provider or provider/model filter")
+  .option("--timeout <n>", "with --writers: per-call drafting deadline in seconds (default 45)", int)
+  .option("--no-judge", "with --writers: skip the local quality model and report only the truth gates")
+  .action(async (o: { json?: boolean; emails?: boolean; drafts?: boolean; writers?: boolean; count?: number; research?: boolean; models?: string; timeout?: number; judge?: boolean }) => {
     if (o.writers) {
-      const summary = await runWriterBenchmark({ count: o.count ?? 5, research: !!o.research });
+      const onProgress = (p: { step: number; total: number; lead: string; phase: string; model: string; ms: number; ok: boolean; detail?: string }) => {
+        // A live line per step, so a slow model is visible rather than silent. ASCII only: a
+        // middot survives a pipe through PowerShell 5.1 only as mojibake.
+        console.log(`[${p.step}/${p.total}] ${p.lead} - ${p.phase} ${p.model}: ${(p.ms / 1000).toFixed(1)}s ${p.ok ? "ok" : "FAILED"}${p.detail ? ` (${p.detail})` : ""}`);
+      };
+      const summary = await runWriterBenchmark({
+        count: o.count ?? 5,
+        research: !!o.research,
+        ...(o.models ? { models: o.models } : {}),
+        ...(o.timeout !== undefined ? { timeout: o.timeout } : {}),
+        // The local decision model judges each rendered draft, the same way a send gate does.
+        ...(o.judge === false ? {} : { jev: new JevClient() as never }),
+        onProgress,
+      });
       if (o.json) return console.log(JSON.stringify(summary, null, 2));
       console.log(formatWriterEval(summary));
       console.log(`\nSamples: ${PATHS.writerEvalSamples}`);

@@ -101,17 +101,20 @@ describe("writer harness", () => {
     expect(QUOTA_PATTERN.test("provider.quota: verify with a payment method")).toBe(true);
   });
 
-  it("uses only the verified read-only codex exec argv", () => {
+  it("uses only the verified read-only codex exec argv, with the prompt on stdin", () => {
     const command = providerCommand("codex", "fast-model", "fill blanks");
     expect(command?.cmd).toBe("codex");
+    // `codex exec -` reads the prompt from stdin: a Windows command line is capped at 8,191
+    // characters and `cmd /c` cannot carry a newline or a quote.
     expect(command?.args).toEqual([
-      "exec", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
+      "exec", "-", "-s", "read-only", `-C=${WRITER_HARNESS.sandbox}`,
       // project_doc_max_bytes=0 keeps the repo's CLAUDE.md out of a writer prompt, and a
       // drafting call explicitly disables web search. The sandbox path is one argument, so a
       // space in it cannot split the command line.
       "--skip-git-repo-check", "--ephemeral", "--json", "-c", "project_doc_max_bytes=0", "-c", "web_search=disabled",
-      "-m", "fast-model", "fill blanks",
+      "-m", "fast-model",
     ]);
+    expect(command?.stdin).toBe("fill blanks");
     for (const banned of ["--dangerously-bypass-approvals-and-sandbox", "--sandbox workspace-write", "--add-dir", "--approve-for-me"]) {
       expect(command?.args.join(" ")).not.toContain(banned);
     }
@@ -132,8 +135,8 @@ describe("writer harness", () => {
     const d = deps();
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    // OpenCode leads the shipped chain, so one call is all it takes.
-    if (out.ok) expect(out.provider).toBe("opencode");
+    // Codex leads the chain now, so one call is all it takes.
+    if (out.ok) expect(out.provider).toBe("codex");
     expect(d.calls).toHaveLength(1);
   });
 
@@ -142,7 +145,7 @@ describe("writer harness", () => {
     const p = base ? { ...base, writerProviders: { ...base.writerProviders, codex: false } } : undefined;
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: p }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("opencode");
+    if (out.ok) expect(out.provider).toBe("antigravity");
     expect(d.calls.some((c) => c.startsWith("codex|"))).toBe(false);
   });
 
@@ -160,7 +163,9 @@ describe("writer harness", () => {
     const d = deps({ badFirst: true });
     const out = await writeWithFallback({ prompt: "fill", schema: Schema, policy: base }, d);
     expect(out.ok).toBe(true);
-    if (out.ok) expect(out.provider).toBe("opencode");
+    // The bad answer was codex's, so antigravity answers instead.
+    if (out.ok) expect(out.provider).toBe("antigravity");
+    expect(d.calls).toHaveLength(2);
   });
 
   it("ends at human without launching anything when all providers are off", async () => {

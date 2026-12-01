@@ -102,10 +102,19 @@ function firstHref(cell: string): string | null {
   return bare ?? null;
 }
 
+/**
+ * A table cell read as plain text. Images and badges go, and a markdown link keeps its text and
+ * loses its URL: a company cell that reads `[FamPay](https://gullyhire.in/company/fampay?utm_source=...)`
+ * is the name "FamPay", not the whole link, and the URL belongs in the apply column.
+ */
 function clean(cell: string): string {
-  return decodeEntities(cell.replace(/<[^>]+>/g, " ").replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, " ").replace(/\*\*/g, ""))
-    .replace(/\s+/g, " ")
-    .trim();
+  return decodeEntities(
+    cell
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\*\*/g, ""),
+  ).replace(/\s+/g, " ").trim();
 }
 
 function splitLocations(s: string): string[] {
